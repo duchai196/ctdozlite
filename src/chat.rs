@@ -152,6 +152,11 @@ pub struct ChatMessage {
 }
 
 impl ChatMessage {
+    /// Drop raw response fields after parsing when only the compact message model is needed.
+    pub(crate) fn discard_heavy_wire_fields(&mut self) {
+        self.wire_ref.fields = std::collections::BTreeMap::new();
+    }
+
     pub fn merge_message_metadata(&mut self, incoming: &Self) -> bool {
         let previous_mentions = self.resolved_mention_uids.clone();
         self.resolved_mention_uids
@@ -866,6 +871,16 @@ pub enum SidebarFontStyle {
 }
 
 impl Thread {
+    /// Keep an automatically synchronized conversation window bounded in memory.
+    pub(crate) fn trim_synced_messages_to_memory_window(&mut self) {
+        let keep = crate::store::MessageStore::PRELOAD_MSGS;
+        if self.messages.len() > keep {
+            let excess = self.messages.len() - keep;
+            self.messages.drain(..excess);
+            self.messages.shrink_to_fit();
+        }
+    }
+
     pub fn sidebar_font_style(&self) -> SidebarFontStyle {
         if self.unread.has_badge() {
             SidebarFontStyle::Semibold
@@ -1651,7 +1666,6 @@ pub fn merge_thread_into(
             }
         }
     }
-
     if let Some(newest) = target.messages.last() {
         if !newest.text.is_empty() {
             target.preview = newest.text.replace('\n', " ");
@@ -6935,6 +6949,15 @@ pub async fn poll_new_messages(
     }
     save_threads_cache_for(uin, threads);
     Ok(())
+}
+
+pub(crate) fn compact_synced_threads(threads: &mut [Thread]) {
+    for thread in threads {
+        thread.trim_synced_messages_to_memory_window();
+        for message in &mut thread.messages {
+            message.discard_heavy_wire_fields();
+        }
+    }
 }
 
 fn extract_content_text(v: &Value) -> Option<String> {

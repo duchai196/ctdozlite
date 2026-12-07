@@ -2270,6 +2270,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                                 &s, &mut ps, &mut list,
                                                             )
                                                             .await;
+                                                            crate::chat::compact_synced_threads(&mut list);
                                                         }
                                                         if let Ok(mute_resp) =
                                                             crate::chat::get_mute_conversations(&s)
@@ -2553,6 +2554,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         crate::logger::log_error("gui::refresh_poll", &e.to_string());
                                         errors.push(format!("Tin nhắn: {e}"));
                                     }
+                                    crate::chat::compact_synced_threads(&mut list);
                                     {
                                         let mut ps = poll_clone.lock().await;
                                         *ps = fresh_ps;
@@ -3091,6 +3093,11 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                         .await;
                                     }
                                     let cnt = t.messages.len();
+                                    let mut t = t;
+                                    t.trim_synced_messages_to_memory_window();
+                                    for message in &mut t.messages {
+                                        message.discard_heavy_wire_fields();
+                                    }
                                     if !t.messages.is_empty() || !t.name.is_empty() {
                                         let uin = s.login.as_ref().map(|l| l.uin.as_str()).unwrap_or_default();
                                         let db_path = crate::store::db_path_for_account(uin);
@@ -4673,6 +4680,7 @@ pub(super) fn spawn_session_worker(session: Session, gui_tx: GuiTx, egui_ctx: eg
                                                         &s, &mut ps, &mut list,
                                                     )
                                                     .await;
+                                                    crate::chat::compact_synced_threads(&mut list);
                                                 }
                                                 if let Ok(mute_resp) =
                                                     crate::chat::get_mute_conversations(&s).await
