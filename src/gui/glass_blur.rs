@@ -458,7 +458,7 @@ pub(super) fn frosted_glass_bar_shape(
 
         let target_fbo = gl_painter.intermediate_fbo();
         let clip_px = info.clip_rect_in_pixels();
-        let stride_px = 1.85 * ppp;
+        let stride_px = 0.9 * ppp;
 
         unsafe {
             pipe.ensure_capacity(gl, crop_w, crop_h);
