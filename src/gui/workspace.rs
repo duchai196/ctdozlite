@@ -1,5 +1,15 @@
 use super::*;
 
+const EMPTY_GROUP_HIDE_AFTER_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+
+fn is_stale_empty_group(thread: &Thread, now_ms: i64) -> bool {
+    if !thread.is_group || !thread.messages.is_empty() {
+        return false;
+    }
+    let last_message_ms = crate::clock::normalize_ts_ms(thread.presentation.last_message_ts);
+    last_message_ms > 0 && now_ms.saturating_sub(last_message_ms) > EMPTY_GROUP_HIDE_AFTER_MS
+}
+
 /// Cached Info Drawer shared media, files, links, and pinned messages for a thread snapshot.
 pub(super) struct DrawerMediaCache {
     pub(super) thread_id: String,
@@ -593,11 +603,7 @@ impl ZaloGuiApp {
                             .clicked()
                         {
                             self.dark_mode = !self.dark_mode;
-                            self.settings.theme_mode = if self.dark_mode {
-                                "dark".to_string()
-                            } else {
-                                "light".to_string()
-                            };
+                            self.settings.theme_mode = "system".to_string();
                             let _ = self.settings.save();
                             self.theme_dirty = true;
                         }
@@ -1086,8 +1092,12 @@ impl ZaloGuiApp {
                                     if ui.available_width() < 280.0 { 10.0 } else { 14.0 },
                                     4.0,
                                 );
-                                let group_tab_cnt =
-                                    self.threads.iter().filter(|t| t.is_group).count();
+                                let now_ms = crate::login::unix_now().saturating_mul(1000);
+                                let group_tab_cnt = self
+                                    .threads
+                                    .iter()
+                                    .filter(|t| t.is_group && !is_stale_empty_group(t, now_ms))
+                                    .count();
                                 let group_tab_label = if group_tab_cnt > 0 {
                                     format!("Nhóm ({group_tab_cnt})")
                                 } else {
@@ -1149,7 +1159,9 @@ impl ZaloGuiApp {
                                                 .threads
                                                 .iter()
                                                 .enumerate()
-                                                .find(|(_, t)| t.is_group)
+                                                .find(|(_, t)| {
+                                                    t.is_group && !is_stale_empty_group(t, now_ms)
+                                                })
                                             {
                                                 let gid = gthread.id.clone();
                                                 let needs_hist = gthread.messages.is_empty();
@@ -1467,6 +1479,7 @@ impl ZaloGuiApp {
                 } else {
                     None
                 };
+                let now_ms = crate::login::unix_now().saturating_mul(1000);
                 let (filtered_indices, msg_hits): (Vec<usize>, crate::gui::MsgHits) =
                     if let Some(idx) = cached_indices {
                         // msg_hits depend only on query; recompute cheaply only when querying
@@ -1499,11 +1512,15 @@ impl ZaloGuiApp {
                                 || self.settings.show_all_contacts
                                 || !query.is_empty()
                                 || *idx == self.selected_thread_index;
+                            let show_by_age = !is_stale_empty_group(t, now_ms)
+                                || !query.is_empty()
+                                || *idx == self.selected_thread_index;
 
                             pass_filter
                                 && pass_folder
                                 && not_hidden
                                 && has_messages
+                                && show_by_age
                                 && (query.is_empty()
                                     || matches_vn_query(&t.name, &query, &query_folded)
                                     || t.id.contains(&query))
@@ -3575,6 +3592,8 @@ impl ZaloGuiApp {
                                                 ui.ctx().data_mut(|d| d.insert_temp(ext_id, !cur));
                                             }
                                             if let Some(tx) = WORKER_TX.get() {
+                                                self.history_reached_start.remove(d_id.as_str());
+                                                self.loading_older_threads.insert(d_id.clone());
                                                 let _ = tx.send(WorkerCmd::RefreshThreads);
                                                 let _ = tx.send(WorkerCmd::LoadGroupHistory {
                                                     group_id: d_id.clone(),
@@ -3613,6 +3632,8 @@ impl ZaloGuiApp {
                                                     .clicked()
                                                 {
                                                     if let Some(tx) = WORKER_TX.get() {
+                                                        self.history_reached_start.remove(d_id.as_str());
+                                                        self.loading_older_threads.insert(d_id.clone());
                                                         let _ = tx.send(WorkerCmd::RefreshThreads);
                                                         let _ = tx.send(WorkerCmd::LoadGroupHistory {
                                                             group_id: d_id.clone(),
@@ -7330,6 +7351,7 @@ impl ZaloGuiApp {
                                             {
                                                 let has_more_in_memory = thread.messages.len() > render_limit;
                                                 let reached_start = self.history_reached_start.contains(&thread_id);
+                                                let is_loading_older = self.loading_older_threads.contains(&thread_id);
 
                                                 if reached_start && !has_more_in_memory {
                                                     ui.vertical_centered(|ui| {
@@ -7340,6 +7362,18 @@ impl ZaloGuiApp {
                                                                 .color(pal.text_muted),
                                                         );
                                                         ui.add_space(8.0);
+                                                    });
+                                                } else if is_loading_older && !has_more_in_memory {
+                                                    ui.vertical_centered(|ui| {
+                                                        ui.horizontal(|ui| {
+                                                            ui.spinner();
+                                                            ui.label(
+                                                                RichText::new("Đang tải thêm tin nhắn cũ…")
+                                                                    .size(11.5)
+                                                                    .color(pal.text_muted),
+                                                            );
+                                                        });
+                                                        ui.add_space(6.0);
                                                     });
                                                 } else {
                                                     ui.vertical_centered(|ui| {
@@ -7358,7 +7392,7 @@ impl ZaloGuiApp {
                                                             .add(hist_btn)
                                                             .on_hover_cursor(CursorIcon::PointingHand)
                                                             .on_hover_text(
-                                                                "Đồng bộ thêm lịch sử tin nhắn cũ từ máy chủ Zalo",
+                                                                "Tải thêm lịch sử tin nhắn cũ từ cơ sở dữ liệu cục bộ và máy chủ Zalo",
                                                             )
                                                             .clicked()
                                                         {
@@ -7730,7 +7764,8 @@ impl ZaloGuiApp {
                     if let Some(msg) = custom_toast {
                         self.show_toast(msg);
                     } else if load_older_clicked {
-                        self.show_toast("Đang kiểm tra tin nhắn cũ từ máy chủ Zalo…");
+                        self.loading_older_threads.insert(thread_id.clone());
+                        self.show_toast("Đang tải thêm tin nhắn cũ…");
                     }
                     if let Some((idx, action)) = pending_action {
                         // A tile inside an album row targets its own photo.

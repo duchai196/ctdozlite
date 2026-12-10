@@ -6785,7 +6785,33 @@ pub async fn get_cloud_messages(
             }
         }
     }
+    check_cloud_response_error(&dec)?;
     Ok(dec)
+}
+
+/// Reject a decrypted `/api/cm/getrecentv2` or `/api/cm/getoldv2` envelope carrying a non-zero `error_code`.
+///
+/// `Session::get` only inspects the outer envelope before AES decryption; decrypted payloads can carry
+/// their own `error_code` (such as `-69` `STOP_RETRY`, `429`, or `600`).
+///
+/// # Errors
+/// Returns `SessionError` when the top-level or nested `data` object has a non-zero `error_code`.
+pub fn check_cloud_response_error(dec: &Value) -> Result<()> {
+    for node in [Some(dec), dec.get("data").filter(|v| v.is_object())]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(code) = node.get("error_code").and_then(Value::as_i64) {
+            if code != 0 {
+                let msg = node
+                    .get("error_message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown");
+                return Err(crate::session::SessionError::new(code, msg).into());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Extract `(has_more, is_old, last_msg_id)` from a `/api/cm/getrecentv2` or `/api/cm/getoldv2` response.
@@ -6814,6 +6840,47 @@ pub fn parse_cloud_page_meta(resp: &Value) -> (bool, bool, Option<String>) {
         })
         .filter(|s| !s.is_empty() && s != "0" && s.bytes().all(|b| b.is_ascii_digit()));
     (has_more, is_old, last_msg_id)
+}
+
+/// Return the oldest numeric server message ID in `thread` suitable as a cloud pagination cursor.
+///
+/// Local echoes (`out_*`) and synthetic fallback IDs are skipped because the server rejects them.
+pub fn oldest_server_msg_id(thread: &Thread) -> Option<String> {
+    thread
+        .messages
+        .iter()
+        .map(|m| m.id.as_str())
+        .find(|id| !id.is_empty() && *id != "0" && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(str::to_string)
+}
+
+/// Select the next strictly different cloud pagination cursor after merging a page.
+///
+/// Prefers the server-provided `lastMsgId` when it advances past `current_cursor`, falling back
+/// to the oldest numeric server message ID now held in `thread`.
+pub fn next_cloud_history_cursor(
+    thread: &Thread,
+    resp_cursor: Option<String>,
+    current_cursor: &str,
+) -> Option<String> {
+    resp_cursor
+        .filter(|c| !c.is_empty() && c != "0" && c != current_cursor)
+        .or_else(|| oldest_server_msg_id(thread).filter(|c| c != current_cursor))
+}
+
+/// Decide whether a hot-storage `/api/cm/getrecentv2` page should switch to `/api/cm/getoldv2`
+/// and retry the same cursor before concluding history has reached the start.
+pub fn should_switch_to_cold_cloud_storage(
+    is_old: bool,
+    tried_old_fallback: bool,
+    added_in_page: usize,
+    has_more: bool,
+    next_is_old: bool,
+) -> bool {
+    if is_old || added_in_page > 0 {
+        return false;
+    }
+    (next_is_old && has_more) || (!tried_old_fallback && !has_more)
 }
 
 /// True when Zalo's cloud message endpoint returns `error_code = -69` (`STOP_RETRY`),
@@ -13713,6 +13780,96 @@ mod send_identity_tests {
 
         let err_other: anyhow::Error = crate::session::SessionError::new(114, "Other").into();
         assert!(!is_cloud_stop_retry(&err_other));
+    }
+
+    #[test]
+    fn check_cloud_response_error_rejects_top_level_and_nested_non_zero_codes() {
+        let ok = json!({"error_code": 0, "data": {"hasMore": 0}});
+        assert!(check_cloud_response_error(&ok).is_ok());
+
+        let top_stop = json!({"error_code": -69, "error_message": "Stop retry"});
+        let err = check_cloud_response_error(&top_stop).unwrap_err();
+        assert!(is_cloud_stop_retry(&err));
+
+        let nested_rate = json!({
+            "error_code": 0,
+            "data": {"error_code": 429, "error_message": "Too many requests"}
+        });
+        let err = check_cloud_response_error(&nested_rate).unwrap_err();
+        assert!(!is_cloud_stop_retry(&err));
+        assert_eq!(
+            err.downcast_ref::<crate::session::SessionError>()
+                .map(|se| se.code),
+            Some(429)
+        );
+    }
+
+    #[test]
+    fn cloud_history_cursor_helpers_skip_local_ids_and_handle_cold_storage_handoff() {
+        let thread = Thread {
+            id: "group-1".into(),
+            is_group: true,
+            messages: vec![
+                ChatMessage {
+                    id: "out_1700000001".into(),
+                    ..Default::default()
+                },
+                ChatMessage {
+                    id: "group-1_1700000002".into(),
+                    ..Default::default()
+                },
+                ChatMessage {
+                    id: "8398973008300".into(),
+                    ..Default::default()
+                },
+                ChatMessage {
+                    id: "8398973008356".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            oldest_server_msg_id(&thread),
+            Some("8398973008300".to_string())
+        );
+        assert_eq!(
+            next_cloud_history_cursor(
+                &thread,
+                Some("8398973008356".into()),
+                "8398973008356"
+            ),
+            Some("8398973008300".to_string())
+        );
+        assert_eq!(
+            next_cloud_history_cursor(
+                &thread,
+                Some("8398973008200".into()),
+                "8398973008300"
+            ),
+            Some("8398973008200".to_string())
+        );
+        assert_eq!(
+            next_cloud_history_cursor(&thread, None, "8398973008300"),
+            None
+        );
+
+        assert!(should_switch_to_cold_cloud_storage(
+            false, false, 0, true, true
+        ));
+        assert!(should_switch_to_cold_cloud_storage(
+            false, false, 0, false, false
+        ));
+        assert!(!should_switch_to_cold_cloud_storage(
+            false, true, 0, false, false
+        ));
+        assert!(!should_switch_to_cold_cloud_storage(
+            true, true, 0, false, false
+        ));
+        assert!(!should_switch_to_cold_cloud_storage(
+            false, false, 12, false, false
+        ));
     }
 
     #[test]

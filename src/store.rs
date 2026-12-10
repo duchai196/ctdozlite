@@ -1917,6 +1917,119 @@ impl MessageStore {
         Ok(out)
     }
 
+    fn thread_metadata_with_contact_flag(
+        &self,
+        thread_id: &str,
+    ) -> Result<Option<(StoredThread, bool)>> {
+        if thread_id.is_empty() {
+            return Ok(None);
+        }
+        let cols: Vec<String> = self
+            .conn
+            .prepare("PRAGMA table_info(threads)")
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |r| r.get::<_, String>(1))
+                    .ok()
+                    .map(|rows| rows.flatten().collect::<Vec<_>>())
+            })
+            .unwrap_or_default();
+        let has_vcols = cols.iter().any(|c| c == "vanish_duration_sec")
+            && cols.iter().any(|c| c == "vanish_started_at_sec");
+        let has_read_col = cols.iter().any(|c| c == "last_read_msg_id");
+        let has_contact_col = cols.iter().any(|c| c == "contact_name");
+        let v_select = if has_vcols {
+            "vanish_duration_sec, vanish_started_at_sec"
+        } else {
+            "0, 0"
+        };
+        let r_select = if has_read_col {
+            "last_read_msg_id"
+        } else {
+            "''"
+        };
+        let c_select = if has_contact_col { "contact_name" } else { "0" };
+        let sql = format!(
+            "SELECT thread_id, name, is_group, last_ts, {v_select}, {r_select}, {c_select}
+             FROM threads
+             WHERE thread_id = ?1
+             LIMIT 1"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query_map(params![thread_id], |row| {
+            let is_group_num: i64 = row.get(2).unwrap_or(0);
+            let contact_num: i64 = row.get(7).unwrap_or(0);
+            Ok((
+                StoredThread {
+                    thread_id: row.get(0)?,
+                    name: row.get(1).unwrap_or_default(),
+                    is_group: is_group_num != 0,
+                    last_ts: row.get(3).unwrap_or(0),
+                    vanish_duration_sec: row.get(4).unwrap_or(0),
+                    vanish_started_at_sec: row.get(5).unwrap_or(0),
+                    last_read_msg_id: row.get(6).unwrap_or_default(),
+                },
+                contact_num != 0,
+            ))
+        })?;
+        match rows.next() {
+            Some(row) => Ok(Some(row?)),
+            None => Ok(None),
+        }
+    }
+
+    fn apply_stored_thread_metadata(
+        &self,
+        existing: &mut Thread,
+        st: &StoredThread,
+        st_contact_name: bool,
+    ) {
+        if !st.name.trim().is_empty() {
+            if st_contact_name {
+                crate::chat::adopt_thread_name(existing, st.name.clone(), true);
+            } else if !existing.presentation.contact_name
+                && !crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id)
+                && (existing.name.trim().is_empty()
+                    || crate::chat::is_placeholder_thread_name(&existing.name, &existing.id)
+                    || crate::chat::is_generic_thread_name(&existing.name))
+            {
+                existing.name = st.name.clone();
+            }
+        }
+        existing.is_group = existing.is_group || st.is_group;
+        existing.presentation.last_message_ts = crate::clock::normalize_ts_ms(
+            existing.presentation.last_message_ts,
+        )
+        .max(crate::clock::normalize_ts_ms(st.last_ts));
+        apply_stored_vanish(existing, st, self);
+        // Restore persisted read-point monotonically so SQLite never rewinds in-memory state.
+        merge_stored_read_point(&mut existing.unread, &st.last_read_msg_id);
+    }
+
+    /// Hydrate a single thread with its persisted metadata and newest `limit` messages.
+    ///
+    /// Unlike `hydrate_threads`, this avoids loading every other conversation in SQLite
+    /// when paging older history for one open chat.
+    ///
+    /// # Errors
+    /// Returns an error if querying SQLite for the thread metadata or messages fails.
+    pub fn hydrate_single_thread(&self, thread: &mut Thread, limit: usize) -> Result<usize> {
+        if thread.id.is_empty() || thread.id == "0" {
+            return Ok(0);
+        }
+        if let Some((st, st_contact_name)) = self.thread_metadata_with_contact_flag(&thread.id)? {
+            self.apply_stored_thread_metadata(thread, &st, st_contact_name);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut owner_of = self
+            .conn
+            .prepare("SELECT thread_id FROM messages WHERE msg_id = ?1")?;
+        let loaded = self.hydrate_thread_messages(thread, limit, &mut owner_of)?;
+        drop(owner_of);
+        tx.commit()?;
+        Ok(loaded)
+    }
+
     /// Hydrate `threads` with persisted threads and message history from SQLite.
     /// Returns the total number of messages loaded into `threads`.
     pub fn hydrate_threads(
@@ -1932,24 +2045,7 @@ impl MessageStore {
                 continue;
             }
             if let Some(existing) = threads.iter_mut().find(|t| t.id == st.thread_id) {
-                if !st.name.trim().is_empty() {
-                    if st_contact_name {
-                        crate::chat::adopt_thread_name(existing, st.name.clone(), true);
-                    } else if !existing.presentation.contact_name
-                        && !crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id)
-                        && (existing.name.trim().is_empty()
-                            || crate::chat::is_placeholder_thread_name(&existing.name, &existing.id)
-                            || crate::chat::is_generic_thread_name(&existing.name))
-                    {
-                        existing.name = st.name.clone();
-                    }
-                }
-                existing.is_group = existing.is_group || st.is_group;
-                apply_stored_vanish(existing, &st, self);
-                // Khôi phục read-point đã lưu (#119, #565): chỉ tiến, không lùi.
-                // SQLite có thể giữ 100 trong khi RAM đã 200 (đọc tiếp sau hydrate):
-                // gán thẳng sẽ đếm lại tin 150 thành unread.
-                merge_stored_read_point(&mut existing.unread, &st.last_read_msg_id);
+                self.apply_stored_thread_metadata(existing, &st, st_contact_name);
             } else if !st.is_group
                 && st.name.contains("Cloud của tôi")
                 && threads
@@ -1981,6 +2077,7 @@ impl MessageStore {
                     crate::chat::is_placeholder_thread_name(&st.name, &st.thread_id);
                 threads.push(Thread {
                     presentation: crate::chat::SidebarPresentation {
+                        last_message_ts: crate::clock::normalize_ts_ms(st.last_ts),
                         contact_name: st_contact_name,
                         ..Default::default()
                     },
@@ -2016,22 +2113,37 @@ impl MessageStore {
 
         let mut loaded_count = 0;
         for t in threads.iter_mut() {
-            let before = t.messages.len();
-            let tid = t.id.clone();
-            t.messages.retain(|m| {
-                owner_of
-                    .query_row(params![m.id], |r| r.get::<_, String>(0))
-                    .map_or(true, |owner| owner == tid)
-            });
-            if t.messages.len() != before && t.messages.is_empty() {
-                t.preview.clear();
-                t.time.clear();
-                let _ = self.conn.execute(
-                    "UPDATE threads SET last_ts = 0 WHERE thread_id = ?1",
-                    params![t.id],
-                );
-            }
-            let saved_msgs = self.messages_for(&t.id, limit_per_thread)?;
+            loaded_count += self.hydrate_thread_messages(t, limit_per_thread, &mut owner_of)?;
+        }
+        drop(owner_of);
+        tx.commit()?;
+        crate::chat::deduplicate_threads(threads, None);
+        Ok(loaded_count)
+    }
+
+    fn hydrate_thread_messages(
+        &self,
+        t: &mut Thread,
+        limit_per_thread: usize,
+        owner_of: &mut rusqlite::Statement<'_>,
+    ) -> Result<usize> {
+        let mut loaded_count = 0;
+        let before = t.messages.len();
+        let tid = t.id.clone();
+        t.messages.retain(|m| {
+            owner_of
+                .query_row(params![m.id], |r| r.get::<_, String>(0))
+                .map_or(true, |owner| owner == tid)
+        });
+        if t.messages.len() != before && t.messages.is_empty() {
+            t.preview.clear();
+            t.time.clear();
+            let _ = self.conn.execute(
+                "UPDATE threads SET last_ts = 0 WHERE thread_id = ?1",
+                params![t.id],
+            );
+        }
+        let saved_msgs = self.messages_for(&t.id, limit_per_thread)?;
             for sm in saved_msgs {
                 let time = if sm.ts > 0 {
                     crate::clock::message_time(sm.ts)
@@ -2375,10 +2487,6 @@ impl MessageStore {
                     }
                 }
             }
-        }
-        drop(owner_of);
-        tx.commit()?;
-        crate::chat::deduplicate_threads(threads, None);
         Ok(loaded_count)
     }
 }
@@ -2602,6 +2710,15 @@ pub fn load_history_into_threads(path: &str, threads: &mut Vec<Thread>, limit_pe
     if let Ok(store) = MessageStore::open(path) {
         let _ = store.hydrate_threads(threads, limit_per_thread);
     }
+}
+
+/// Open the SQLite history database at `path` and hydrate only `thread` up to `limit` newest messages.
+///
+/// # Errors
+/// Returns an error if opening the database or querying the thread fails.
+pub fn load_single_thread_history(path: &str, thread: &mut Thread, limit: usize) -> Result<usize> {
+    let store = MessageStore::open(path)?;
+    store.hydrate_single_thread(thread, limit)
 }
 
 /// Summary returned after migrating/importing history from an external file or directory (#9).
@@ -4496,5 +4613,69 @@ mod tests {
 
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hydrate_single_thread_reads_requested_depth_without_touching_other_threads() {
+        let mut st = MessageStore::open(":memory:").unwrap();
+        let target_msgs: Vec<ChatMessage> = (1..=60)
+            .map(|i| ChatMessage {
+                id: format!("{}", 1000 + i),
+                sender: "member-1".into(),
+                text: format!("tin nhan {i}"),
+                ts: 1_700_000_000_000 + (i as i64) * 1000,
+                ..Default::default()
+            })
+            .collect();
+        let other_msgs: Vec<ChatMessage> = (1..=40)
+            .map(|i| ChatMessage {
+                id: format!("{}", 2000 + i),
+                sender: "member-2".into(),
+                text: format!("other {i}"),
+                ts: 1_700_000_000_000 + (i as i64) * 1000,
+                ..Default::default()
+            })
+            .collect();
+
+        let seed = vec![
+            Thread {
+                id: "group-1".into(),
+                name: "Nhom Test".into(),
+                is_group: true,
+                messages: target_msgs,
+                ..Default::default()
+            },
+            Thread {
+                id: "user-2".into(),
+                name: "Ban Khac".into(),
+                is_group: false,
+                messages: other_msgs,
+                ..Default::default()
+            },
+        ];
+        persist_threads(&mut st, &seed).unwrap();
+
+        let mut shallow = Thread {
+            id: "group-1".into(),
+            is_group: true,
+            ..Default::default()
+        };
+        let n_shallow = st.hydrate_single_thread(&mut shallow, MessageStore::PRELOAD_MSGS).unwrap();
+        assert_eq!(n_shallow, 20);
+        assert_eq!(shallow.messages.len(), 20);
+        assert_eq!(shallow.messages.first().unwrap().id, "1041");
+        assert_eq!(shallow.messages.last().unwrap().id, "1060");
+        assert_eq!(shallow.name, "Nhom Test");
+
+        let mut deeper = Thread {
+            id: "group-1".into(),
+            is_group: true,
+            ..Default::default()
+        };
+        let n_deeper = st.hydrate_single_thread(&mut deeper, 170).unwrap();
+        assert_eq!(n_deeper, 60);
+        assert_eq!(deeper.messages.len(), 60);
+        assert_eq!(deeper.messages.first().unwrap().id, "1001");
+        assert_eq!(deeper.messages.last().unwrap().id, "1060");
     }
 }

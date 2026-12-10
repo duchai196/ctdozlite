@@ -946,6 +946,15 @@ pub enum GuiEvent {
         err: String,
     },
     LoggedOut,
+    HistoryLoaded {
+        thread_id: String,
+        added: usize,
+        total: usize,
+    },
+    HistoryLoadFailed {
+        thread_id: String,
+        reason: String,
+    },
     HistoryReachedStart(String),
     /// An account that is signed in but not shown received new messages.
     BackgroundAccountActivity(crate::background_accounts::BackgroundActivity),
@@ -1828,6 +1837,7 @@ pub struct ZaloGuiApp {
     ime_is_cjk: bool,
     history_reached_start: HashSet<String>,
     loading_history_threads: HashSet<String>,
+    loading_older_threads: HashSet<String>,
     force_scroll_to_bottom: bool,
     #[cfg(target_os = "windows")]
     win_hwnd: usize,
@@ -2193,6 +2203,7 @@ impl ZaloGuiApp {
             ime_is_cjk: false,
             history_reached_start: HashSet::new(),
             loading_history_threads: HashSet::new(),
+            loading_older_threads: HashSet::new(),
             force_scroll_to_bottom: false,
             #[cfg(target_os = "windows")]
             win_hwnd: {
@@ -2848,6 +2859,7 @@ impl ZaloGuiApp {
                         self.notified_msg_ids.clear();
                         self.history_reached_start.clear();
                         self.loading_history_threads.clear();
+                        self.loading_older_threads.clear();
                         self.draft_map.clear();
                         self.draft_reply_map.clear();
                         self.draft_threads.clear();
@@ -3081,6 +3093,7 @@ impl ZaloGuiApp {
                                             .iter()
                                             .filter(|m| {
                                                 !m.is_outgoing
+                                                    && (old_max_ts == 0 || m.ts >= old_max_ts)
                                                     && (m.id.is_empty() || !old_ids.contains(&m.id))
                                             })
                                             .collect();
@@ -3112,6 +3125,7 @@ impl ZaloGuiApp {
                                             .iter()
                                             .filter(|m| {
                                                 !m.is_outgoing
+                                                    && (old_max_ts == 0 || m.ts >= old_max_ts)
                                                     && (m.id.is_empty() || !old_ids.contains(&m.id))
                                             })
                                             .cloned()
@@ -3335,6 +3349,9 @@ impl ZaloGuiApp {
                     self.unread_counts.clear();
                     self.reaction_unread_counts.clear();
                     self.notified_msg_ids.clear();
+                    self.history_reached_start.clear();
+                    self.loading_history_threads.clear();
+                    self.loading_older_threads.clear();
                     self.selected_thread_index = 0;
                     // Sweep không còn gì để quét — clear để đổi acc sau không quét nhầm (#875).
                     if let Ok(mut watch) = VANISH_THREADS.lock() {
@@ -3373,6 +3390,9 @@ impl ZaloGuiApp {
                     self.unread_counts.clear();
                     self.reaction_unread_counts.clear();
                     self.notified_msg_ids.clear();
+                    self.history_reached_start.clear();
+                    self.loading_history_threads.clear();
+                    self.loading_older_threads.clear();
                     if let Ok(mut watch) = VANISH_THREADS.lock() {
                         watch.clear();
                     }
@@ -3437,6 +3457,7 @@ impl ZaloGuiApp {
                     self.status_msg = format!("Đã chuyển sang tài khoản {name}");
                     self.history_reached_start.clear();
                     self.loading_history_threads.clear();
+                    self.loading_older_threads.clear();
                     // Group Workspace cache theo tài khoản cũ → xoá để nạp lại từ DB mới.
                     self.group_note_drafts.clear();
                     self.group_note_loaded.clear();
@@ -4476,11 +4497,39 @@ impl ZaloGuiApp {
                     // Drawer Scripts đọc log trực tiếp từ DB khi render nên chỉ cần repaint.
                     ctx.request_repaint();
                 }
+                GuiEvent::HistoryLoaded {
+                    thread_id,
+                    added,
+                    total,
+                } => {
+                    self.loading_history_threads.remove(&thread_id);
+                    let was_manual = self.loading_older_threads.remove(&thread_id);
+                    self.history_reached_start.remove(&thread_id);
+                    let msg = format!(
+                        "✅ Đã tải thêm {added} tin nhắn cũ ({total} tin trong hội thoại)"
+                    );
+                    self.status_msg = msg.clone();
+                    if was_manual {
+                        self.show_toast(msg);
+                    }
+                }
+                GuiEvent::HistoryLoadFailed { thread_id, reason } => {
+                    let was_auto_loading = self.loading_history_threads.remove(&thread_id);
+                    let was_manual = self.loading_older_threads.remove(&thread_id);
+                    let msg = format!("⚠️ Không thể tải thêm tin nhắn cũ: {reason}");
+                    self.status_msg = msg.clone();
+                    if was_manual || !was_auto_loading {
+                        self.show_toast(msg);
+                    }
+                }
                 GuiEvent::HistoryReachedStart(tid) => {
                     let was_auto_loading = self.loading_history_threads.remove(&tid);
+                    let was_manual = self.loading_older_threads.remove(&tid);
                     self.history_reached_start.insert(tid);
-                    if !was_auto_loading {
-                        self.show_toast("Đã hiển thị toàn bộ lịch sử tin nhắn của cuộc trò chuyện này");
+                    if was_manual || !was_auto_loading {
+                        self.show_toast(
+                            "Đã hiển thị toàn bộ lịch sử tin nhắn của cuộc trò chuyện này",
+                        );
                     }
                 }
                 GuiEvent::GroupNoteLoaded {
@@ -4880,6 +4929,7 @@ impl ZaloGuiApp {
                                 crate::chat::merge_thread_into(existing, nt, true);
                                 if !existing.messages.is_empty() {
                                     self.loading_history_threads.remove(&existing.id);
+                                    self.loading_older_threads.remove(&existing.id);
                                 }
                                 if is_pinned {
                                     existing.presentation.pinned = true;
@@ -4890,6 +4940,9 @@ impl ZaloGuiApp {
                         }
                         self.settings.save();
                         self.persist_threads_async();
+                        if added > 0 {
+                            self.history_reached_start.clear();
+                        }
                     }
                     let msg = phone_sync_completion_message(
                         added,
@@ -6198,11 +6251,7 @@ impl ZaloGuiApp {
                             .clicked()
                         {
                             self.dark_mode = !self.dark_mode;
-                            self.settings.theme_mode = if self.dark_mode {
-                                "dark".to_string()
-                            } else {
-                                "light".to_string()
-                            };
+                            self.settings.theme_mode = "system".to_string();
                             let _ = self.settings.save();
                             self.theme_dirty = true;
                         }
