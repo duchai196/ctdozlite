@@ -60,13 +60,23 @@ pub(super) fn render_sticker_widget(
         format!("https://api.zaloapp.com/api/emoticon/sticker/webpc?eid={sid}&size=130")
     };
 
-    crate::gui::queue_sticker_fetch(sticker_textures, loading_stickers, failed_stickers, key.clone(), url);
-
     if let Some(tex) = sticker_textures.get(&key) {
-        crate::gui::mark_texture_used(&key);
-        ui.image((tex.id(), Vec2::new(116.0, 116.0)));
+        let response = ui.image((tex.id(), Vec2::new(116.0, 116.0)));
+        if ui.is_rect_visible(response.rect) {
+            crate::gui::mark_texture_used(&key);
+        }
         true
     } else {
+        let image_rect = Rect::from_min_size(ui.cursor().min, Vec2::splat(116.0));
+        if ui.is_rect_visible(image_rect) {
+            crate::gui::queue_sticker_fetch(
+                sticker_textures,
+                loading_stickers,
+                failed_stickers,
+                key,
+                url,
+            );
+        }
         false
     }
 }
@@ -2012,13 +2022,6 @@ pub(super) fn render_message_body(
     if is_zalo_photo {
         if let Some(thumb_url) = photo_primary_url(msg) {
             let key = format!("thumb_{}", crate::crypto::md5_hex(thumb_url));
-            crate::gui::queue_sticker_fetch(
-                sticker_textures,
-                loading_stickers,
-                failed_stickers,
-                key.clone(),
-                thumb_url.to_string(),
-            );
             let open_target = photo_open_target(msg, thumb_url);
             let title_label = msg
                 .link_title
@@ -2040,7 +2043,6 @@ pub(super) fn render_message_body(
                 .to_string();
 
             if let Some(tex) = sticker_textures.get(&key) {
-                crate::gui::mark_texture_used(&key);
                 let [tw, th] = tex.size();
                 if tw <= 2 || th <= 2 {
                     // Expired or empty tombstone image on Zalo CDN (e.g. 1x1 jpeg)
@@ -2097,6 +2099,9 @@ pub(super) fn render_message_body(
                     let resp = ui
                         .add(img)
                         .on_hover_cursor(CursorIcon::PointingHand);
+                    if ui.is_rect_visible(resp.rect) {
+                        crate::gui::mark_texture_used(&key);
+                    }
                     let photo_hovered = is_pointer_over_media(ui, resp.rect);
                     ui.painter().rect_stroke(
                         resp.rect,
@@ -2153,6 +2158,15 @@ pub(super) fn render_message_body(
                 let disp_h = 150.0_f32;
                 let (rect, resp) =
                     ui.allocate_exact_size(Vec2::new(disp_w, disp_h), Sense::click());
+                if ui.is_rect_visible(rect) {
+                    crate::gui::queue_sticker_fetch(
+                        sticker_textures,
+                        loading_stickers,
+                        failed_stickers,
+                        key.clone(),
+                        thumb_url.to_string(),
+                    );
+                }
                 let is_hover = resp.hovered();
                 let bg_col = if is_hover {
                     text_col.linear_multiply(0.09)
@@ -4287,14 +4301,6 @@ fn render_photo_album_grid(
                     continue;
                 };
                 let key = format!("thumb_{}", crate::crypto::md5_hex(thumb_url));
-                if !sticker_textures.contains_key(&key) && loading_stickers.insert(key.clone()) {
-                    if let Some(tx) = WORKER_TX.get() {
-                        let _ = tx.send(WorkerCmd::FetchStickerImage {
-                            key: key.clone(),
-                            url: thumb_url.to_string(),
-                        });
-                    }
-                }
                 let open_target = m
                     .link_url
                     .as_deref()
@@ -4304,19 +4310,32 @@ fn render_photo_album_grid(
                 let size = Vec2::splat(tile);
                 let resp = match sticker_textures.get(&key) {
                     Some(tex) => {
-                        crate::gui::mark_texture_used(&key);
                         let [tw, th] = tex.size();
-                        ui.add(
+                        let response = ui.add(
                             egui::Image::new(tex)
                                 .uv(cover_uv(tw as f32, th as f32))
                                 .fit_to_exact_size(size)
                                 .maintain_aspect_ratio(false)
                                 .rounding(Rounding::same(6.0))
                                 .sense(Sense::click()),
-                        )
+                        );
+                        if ui.is_rect_visible(response.rect) {
+                            crate::gui::mark_texture_used(&key);
+                        }
+                        response
                     }
                     None => {
                         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+                        if ui.is_rect_visible(rect)
+                            && loading_stickers.insert(key.clone())
+                        {
+                            if let Some(tx) = WORKER_TX.get() {
+                                let _ = tx.send(WorkerCmd::FetchStickerImage {
+                                    key: key.clone(),
+                                    url: thumb_url.to_string(),
+                                });
+                            }
+                        }
                         ui.painter().rect_filled(
                             rect,
                             Rounding::same(6.0),
@@ -4601,7 +4620,6 @@ pub(super) fn render_chat_bubble(
         let thumb_u = photo_primary_url(msg).unwrap_or("");
         let tkey = format!("thumb_{}", crate::crypto::md5_hex(thumb_u));
         let photo_w = if let Some(tex) = sticker_textures.get(&tkey) {
-            crate::gui::mark_texture_used(&tkey);
             let [tw, th] = tex.size();
             if tw <= 2 || th <= 2 {
                 max_text_width.min(260.0).max(110.0)
