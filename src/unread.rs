@@ -233,7 +233,40 @@ fn unwrap_mute_payload<'a>(data: &'a Value, decoded: &'a mut Option<Value>) -> &
     raw
 }
 
-/// Complete read-only mute snapshots use mode 1 and duration -1 for indefinite mute.
+fn mute_entry_state(entry: &Value, now_unix: i64) -> (bool, Option<i64>) {
+    let number = |key: &str| {
+        entry
+            .get(key)
+            .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+    };
+    let duration = number("duration").unwrap_or(-1);
+    if duration == 0 {
+        return (false, None);
+    }
+    if duration < 0 {
+        return (true, None);
+    }
+    let normalize_sec = |ts: i64| if ts > 100_000_000_000 { ts / 1000 } else { ts };
+    let system_time = number("systemTime")
+        .filter(|&ts| ts > 0)
+        .map(normalize_sec);
+    let start_time = number("startTime")
+        .filter(|&ts| ts > 0)
+        .map(normalize_sec);
+    let current_time = number("currentTime")
+        .filter(|&ts| ts > 0)
+        .map(normalize_sec);
+    let until = match (current_time, system_time.or(start_time)) {
+        (Some(current), Some(base)) => {
+            now_unix.saturating_add(duration.saturating_sub(current.saturating_sub(base)))
+        }
+        (_, Some(base)) => base.saturating_add(duration),
+        (_, None) => now_unix.saturating_add(duration),
+    };
+    (until > now_unix, (until > now_unix).then_some(until))
+}
+
+/// Complete mute snapshots encode active state by duration and server-relative timestamps.
 pub fn merge_mute_metadata(threads: &mut [Thread], data: &Value) {
     let mut decoded = None;
     let payload = unwrap_mute_payload(data, &mut decoded);
@@ -243,6 +276,7 @@ pub fn merge_mute_metadata(threads: &mut [Thread], data: &Value) {
     ) else {
         return;
     };
+    let now_unix = crate::login::unix_now() as i64;
     for thread in threads {
         let entries = if thread.is_group { groups } else { peers };
         let clean_tid = thread
@@ -253,32 +287,10 @@ pub fn merge_mute_metadata(threads: &mut [Thread], data: &Value) {
         let entry = entries
             .iter()
             .find(|e| string(e, "id").is_some_and(|id| id.trim_start_matches('g') == clean_tid));
-        let mode = entry
-            .and_then(|e| e.get("muteMode"))
-            .and_then(Value::as_i64);
-        if mode.is_some_and(|m| m != 0 && m != 1) {
-            continue;
-        }
-        let duration = entry
-            .and_then(|e| e.get("duration"))
-            .and_then(Value::as_i64);
-        let start = entry.and_then(|e| {
-            e.get("startTime")
-                .or_else(|| e.get("systemTime"))
-                .and_then(Value::as_i64)
-        });
-        let until = start.zip(duration).and_then(|(start, duration)| {
-            if duration >= 0 {
-                start.checked_add(duration)
-            } else {
-                None
-            }
-        });
-        let is_muted_mode = match mode {
-            Some(m) => m == 1,
-            None => entry.is_some() && duration.is_some_and(|d| d != 0),
-        };
-        thread.unread.muted = is_muted_mode;
+        let (muted, until) = entry
+            .map(|entry| mute_entry_state(entry, now_unix))
+            .unwrap_or((false, None));
+        thread.unread.muted = muted;
         thread.unread.muted_until = until;
         thread.unread.settings_fresh = true;
         thread.unread.fresh = true;
@@ -307,28 +319,11 @@ pub fn extract_mute_map(
             let Some(raw_id) = string(entry, "id").filter(|s| !s.is_empty() && s != "0") else {
                 continue;
             };
-            let mode = entry.get("muteMode").and_then(Value::as_i64).unwrap_or(1);
-            if mode != 1 {
+            let (muted, expires_at) = mute_entry_state(entry, now_unix);
+            if !muted {
                 continue;
             }
-            let duration = entry.get("duration").and_then(Value::as_i64).unwrap_or(-1);
-            if duration == 0 {
-                continue;
-            }
-            let start = entry
-                .get("startTime")
-                .or_else(|| entry.get("systemTime"))
-                .and_then(Value::as_i64)
-                .unwrap_or(now_unix);
-            let until = if duration < 0 {
-                -1
-            } else {
-                let exp = start.saturating_add(duration);
-                if exp <= now_unix {
-                    continue;
-                }
-                exp
-            };
+            let until = expires_at.unwrap_or(-1);
             let clean = raw_id
                 .trim_start_matches("group_")
                 .trim_start_matches('g')

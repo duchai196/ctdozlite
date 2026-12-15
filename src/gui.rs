@@ -1836,6 +1836,8 @@ pub struct ZaloGuiApp {
     ime_just_committed: bool,
     ime_is_cjk: bool,
     history_reached_start: HashSet<String>,
+    hydrated_threads: HashSet<String>,
+    hydrating_threads: HashSet<String>,
     loading_history_threads: HashSet<String>,
     loading_older_threads: HashSet<String>,
     force_scroll_to_bottom: bool,
@@ -2202,6 +2204,8 @@ impl ZaloGuiApp {
             ime_just_committed: false,
             ime_is_cjk: false,
             history_reached_start: HashSet::new(),
+            hydrated_threads: HashSet::new(),
+            hydrating_threads: HashSet::new(),
             loading_history_threads: HashSet::new(),
             loading_older_threads: HashSet::new(),
             force_scroll_to_bottom: false,
@@ -2508,6 +2512,38 @@ impl ZaloGuiApp {
         self.dismissed_sticker_suggest_for.clear();
         self.composer_sticker_selected = None;
         self.composer_focus_pending = false;
+    }
+
+    fn reload_selected_history(&mut self) {
+        let Some(thread) = self.threads.get(self.selected_thread_index) else {
+            return;
+        };
+        let thread_id = thread.id.clone();
+        let is_group = thread.is_group;
+        let is_cloud = thread.name.contains("Cloud của tôi");
+        let have = thread.messages.len();
+        if thread_id.is_empty()
+            || (!is_group && !is_cloud)
+            || self.hydrated_threads.contains(&thread_id)
+            || self.hydrating_threads.contains(&thread_id)
+            || self.history_reached_start.contains(&thread_id)
+        {
+            return;
+        }
+        let Some(tx) = WORKER_TX.get() else {
+            return;
+        };
+        if tx
+            .send(WorkerCmd::LoadGroupHistory {
+                group_id: thread_id.clone(),
+                is_group,
+                have,
+            })
+            .is_ok()
+        {
+            self.hydrating_threads.insert(thread_id.clone());
+            self.loading_history_threads.insert(thread_id);
+        }
     }
 
     /// Đổi thread có giữ nháp: lưu cũ → đổi index → nạp mới (WaveA1).
@@ -2858,6 +2894,8 @@ impl ZaloGuiApp {
                         self.reaction_unread_counts.clear();
                         self.notified_msg_ids.clear();
                         self.history_reached_start.clear();
+                        self.hydrated_threads.clear();
+                        self.hydrating_threads.clear();
                         self.loading_history_threads.clear();
                         self.loading_older_threads.clear();
                         self.draft_map.clear();
@@ -3141,7 +3179,14 @@ impl ZaloGuiApp {
                                         }
                                     }
                                     if existing.id == self.chat_render_window.0 {
-                                        self.chat_render_window.1 += added;
+                                        self.chat_render_window.1 =
+                                            crate::message_navigation::render_limit_after_merge(
+                                                &existing.messages,
+                                                (!was_empty).then_some(old_max_ts),
+                                                self.chat_render_window.1,
+                                                added,
+                                                self.loading_older_threads.contains(&existing.id),
+                                            );
                                     }
                                 }
                             } else if let Some(existing) = self.threads.iter_mut().find(|t| {
@@ -3353,6 +3398,8 @@ impl ZaloGuiApp {
                     self.reaction_unread_counts.clear();
                     self.notified_msg_ids.clear();
                     self.history_reached_start.clear();
+                    self.hydrated_threads.clear();
+                    self.hydrating_threads.clear();
                     self.loading_history_threads.clear();
                     self.loading_older_threads.clear();
                     self.selected_thread_index = 0;
@@ -3394,6 +3441,8 @@ impl ZaloGuiApp {
                     self.reaction_unread_counts.clear();
                     self.notified_msg_ids.clear();
                     self.history_reached_start.clear();
+                    self.hydrated_threads.clear();
+                    self.hydrating_threads.clear();
                     self.loading_history_threads.clear();
                     self.loading_older_threads.clear();
                     if let Ok(mut watch) = VANISH_THREADS.lock() {
@@ -3459,6 +3508,8 @@ impl ZaloGuiApp {
                     self.selected_thread_index = 0;
                     self.status_msg = format!("Đã chuyển sang tài khoản {name}");
                     self.history_reached_start.clear();
+                    self.hydrated_threads.clear();
+                    self.hydrating_threads.clear();
                     self.loading_history_threads.clear();
                     self.loading_older_threads.clear();
                     // Group Workspace cache theo tài khoản cũ → xoá để nạp lại từ DB mới.
@@ -4506,6 +4557,8 @@ impl ZaloGuiApp {
                     total,
                 } => {
                     self.loading_history_threads.remove(&thread_id);
+                    self.hydrating_threads.remove(&thread_id);
+                    self.hydrated_threads.insert(thread_id.clone());
                     let was_manual = self.loading_older_threads.remove(&thread_id);
                     self.history_reached_start.remove(&thread_id);
                     let msg = format!(
@@ -4518,6 +4571,7 @@ impl ZaloGuiApp {
                 }
                 GuiEvent::HistoryLoadFailed { thread_id, reason } => {
                     let was_auto_loading = self.loading_history_threads.remove(&thread_id);
+                    self.hydrating_threads.remove(&thread_id);
                     let was_manual = self.loading_older_threads.remove(&thread_id);
                     let msg = format!("⚠️ Không thể tải thêm tin nhắn cũ: {reason}");
                     self.status_msg = msg.clone();
@@ -4527,7 +4581,9 @@ impl ZaloGuiApp {
                 }
                 GuiEvent::HistoryReachedStart(tid) => {
                     let was_auto_loading = self.loading_history_threads.remove(&tid);
+                    self.hydrating_threads.remove(&tid);
                     let was_manual = self.loading_older_threads.remove(&tid);
+                    self.hydrated_threads.insert(tid.clone());
                     self.history_reached_start.insert(tid);
                     if was_manual || !was_auto_loading {
                         self.show_toast(
@@ -4604,6 +4660,10 @@ impl ZaloGuiApp {
                     errors,
                     manual,
                 } => {
+                    if messages > 0 {
+                        self.hydrated_threads.clear();
+                        self.reload_selected_history();
+                    }
                     let msg = if errors.is_empty() {
                         format!("✅ Đã làm mới {threads} hội thoại ({messages} tin nhắn)")
                     } else {
@@ -4953,6 +5013,8 @@ impl ZaloGuiApp {
                         self.persist_threads_async();
                         if added > 0 {
                             self.history_reached_start.clear();
+                            self.hydrated_threads.clear();
+                            self.hydrating_threads.clear();
                         }
                     }
                     let msg = phone_sync_completion_message(

@@ -82,6 +82,25 @@ pub(crate) fn render_limit_for_target(current: usize, count: usize, target: usiz
     current.max(count.saturating_sub(target.saturating_sub(3)))
 }
 
+/// Keep the open chat's rendered window stable when a merge fills older gaps.
+///
+/// Background batches should grow the window only for rows newer than its previous edge;
+/// an explicit "Tải thêm" action should reveal the rows it fetched.
+pub(crate) fn render_limit_after_merge(
+    messages: &[ChatMessage],
+    old_newest_ts: Option<i64>,
+    current: usize,
+    added: usize,
+    explicit: bool,
+) -> usize {
+    if explicit {
+        return current.saturating_add(added);
+    }
+    old_newest_ts.map_or(current, |newest| {
+        current.saturating_add(messages.iter().filter(|m| m.ts > newest).count())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

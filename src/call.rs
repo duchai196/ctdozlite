@@ -1060,6 +1060,7 @@ pub async fn poll_control_events(
     let mute_events = crate::chat::extract_mute_controls(data_node, ts);
     let (typing_events, seen_events) = crate::chat::extract_typing_and_seen_controls(data_node);
     if is_initial_cursor {
+        // Cursor "1" replays historical settings; the authoritative getmute snapshot owns state.
         // First poll with cursor "1" syncs `lastActionId`, but preserve any fresh (< 45s) incoming
         // `request` / `group_request` invite so a call ringing right as the app opens is not dropped.
         let now_ms = (crate::login::unix_now() * 1000) as i64;
@@ -1088,7 +1089,7 @@ pub async fn poll_control_events(
             .collect();
         return Ok((
             fresh_invites,
-            mute_events,
+            Vec::new(),
             typing_events,
             seen_events,
             Vec::new(),
