@@ -74,15 +74,25 @@ pub fn refresh_session_snapshot(uin: &str) -> Result<bool> {
         return Ok(false);
     }
     let text = std::fs::read_to_string(live)?;
+    let opened = crate::session_vault::open_session_json(&text)?;
     // The file on disk may already belong to another account (login in progress).
-    let owner = serde_json::from_str::<serde_json::Value>(&text)
+    let owner = serde_json::from_str::<serde_json::Value>(opened.plaintext.as_str())
         .ok()
-        .and_then(|v| v.pointer("/login/uin").and_then(|u| u.as_str()).map(str::to_string));
+        .and_then(|v| {
+            v.pointer("/login/uin")
+                .and_then(|u| u.as_str())
+                .map(str::to_string)
+        });
     if owner.as_deref() != Some(uin) {
         return Ok(false);
     }
     std::fs::create_dir_all(accounts_dir())?;
-    crate::data_dir::write_private_atomic(&snapshot, text.as_bytes())?;
+    let bytes = if opened.was_legacy_plaintext {
+        crate::session_vault::seal_session_json(opened.plaintext.as_bytes())?
+    } else {
+        text.into_bytes()
+    };
+    crate::data_dir::write_private_atomic(&snapshot, &bytes)?;
     Ok(true)
 }
 
@@ -268,12 +278,14 @@ pub fn list_saved_accounts(current_uin: &str) -> Vec<AccountProfile> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) == Some("json") {
-            let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let file_stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default();
             if file_stem.ends_with("_threads") {
                 continue;
             }
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Ok(val) = crate::session_vault::read_session_value(&path) {
                     if let Some(login) = val.get("login") {
                         let uin = login
                             .get("uin")
@@ -320,7 +332,6 @@ pub fn list_saved_accounts(current_uin: &str) -> Vec<AccountProfile> {
                 }
             }
         }
-    }
     out.sort_by(|a, b| b.last_active_ts.cmp(&a.last_active_ts));
     out
 }
@@ -365,15 +376,26 @@ pub fn save_current_account_snapshot(uin: &str) -> Result<()> {
 
     let live = Path::new("session.json");
     if let Ok(text) = std::fs::read_to_string(live) {
-        let owner = serde_json::from_str::<serde_json::Value>(&text)
+        let opened = crate::session_vault::open_session_json(&text);
+        let owner = opened
+            .as_ref()
             .ok()
+            .and_then(|opened| {
+                serde_json::from_str::<serde_json::Value>(opened.plaintext.as_str()).ok()
+            })
             .and_then(|v| {
                 v.pointer("/login/uin")
                     .and_then(|u| u.as_str())
                     .map(str::to_string)
             });
         if owner.as_deref() == Some(uin) {
-            crate::data_dir::write_private_atomic(&session_snapshot_path(uin), text.as_bytes())?;
+            let bytes = match opened {
+                Ok(opened) if opened.was_legacy_plaintext => {
+                    crate::session_vault::seal_session_json(opened.plaintext.as_bytes())?
+                }
+                _ => text.into_bytes(),
+            };
+            crate::data_dir::write_private_atomic(&session_snapshot_path(uin), &bytes)?;
         }
     }
 
@@ -411,7 +433,12 @@ pub fn switch_to_account(current_uin: &str, target_uin: &str) -> Result<()> {
         anyhow::bail!("Không tìm thấy dữ liệu phiên của tài khoản {target_uin}");
     }
     let text = std::fs::read_to_string(&target_session)?;
-    crate::data_dir::write_private_atomic(Path::new("session.json"), text.as_bytes())?;
+    let bytes = if crate::session_vault::is_vault_envelope(&text) {
+        text.into_bytes()
+    } else {
+        crate::session_vault::seal_session_json(text.as_bytes())?
+    };
+    crate::data_dir::write_private_atomic(Path::new("session.json"), &bytes)?;
     set_active_uin(target_uin);
     Ok(())
 }
@@ -438,7 +465,8 @@ mod tests {
     #[test]
     fn xdg_download_dir_resolves_home_relative_and_absolute_values() {
         let home = Path::new("/home/u");
-        let file = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Tải về\"\n";
+        let file =
+            "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Tải về\"\n";
         assert_eq!(
             parse_xdg_download_dir(file, home),
             Some(PathBuf::from("/home/u/Tải về"))
@@ -452,10 +480,22 @@ mod tests {
     #[test]
     fn xdg_download_dir_ignores_missing_disabled_and_relative_values() {
         let home = Path::new("/home/u");
-        assert_eq!(parse_xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", home), None);
-        assert_eq!(parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", home), None);
-        assert_eq!(parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"dl\"", home), None);
-        assert_eq!(parse_xdg_download_dir("#XDG_DOWNLOAD_DIR=\"/x\"", home), None);
+        assert_eq!(
+            parse_xdg_download_dir("XDG_MUSIC_DIR=\"$HOME/Music\"", home),
+            None
+        );
+        assert_eq!(
+            parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"$HOME/\"", home),
+            None
+        );
+        assert_eq!(
+            parse_xdg_download_dir("XDG_DOWNLOAD_DIR=\"dl\"", home),
+            None
+        );
+        assert_eq!(
+            parse_xdg_download_dir("#XDG_DOWNLOAD_DIR=\"/x\"", home),
+            None
+        );
     }
 
     #[test]
@@ -534,17 +574,24 @@ mod tests {
             sync_rsa_path_for("../escape"),
             PathBuf::from("sync_rsa_identity.json")
         );
-        assert_eq!(sync_identity_path_for(""), PathBuf::from("sync_identity.json"));
+        assert_eq!(
+            sync_identity_path_for(""),
+            PathBuf::from("sync_identity.json")
+        );
         let test_uin = "test_isolation_999";
         let id_path = sync_identity_path_for(test_uin);
         let rsa_path = sync_rsa_path_for(test_uin);
         assert_eq!(
             id_path,
-            PathBuf::from("accounts").join(test_uin).join("sync_identity.json")
+            PathBuf::from("accounts")
+                .join(test_uin)
+                .join("sync_identity.json")
         );
         assert_eq!(
             rsa_path,
-            PathBuf::from("accounts").join(test_uin).join("sync_rsa_identity.json")
+            PathBuf::from("accounts")
+                .join(test_uin)
+                .join("sync_rsa_identity.json")
         );
         let _ = std::fs::remove_dir_all(account_dir(test_uin));
     }

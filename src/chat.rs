@@ -240,7 +240,11 @@ impl ChatMessage {
         if self.link_title.as_deref() == Some("sendBubbleMessage") {
             return None;
         }
-        if self.link_url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+        if self
+            .link_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty())
+        {
             return None;
         }
         let banner_thumb = self
@@ -1692,6 +1696,12 @@ pub fn deduplicate_threads(
         if t.id.is_empty() || t.id == "0" {
             continue;
         }
+        if t.is_group {
+            t.id = canonical_group_id(&t.id);
+            if t.id.is_empty() {
+                continue;
+            }
+        }
         t.messages.retain(|m| m.text != "sendBubbleMessage");
         if let Some(newest) = t.messages.last() {
             if !newest.text.is_empty() && (t.preview.is_empty() || t.preview == "sendBubbleMessage")
@@ -1761,16 +1771,7 @@ pub fn deduplicate_threads(
 }
 
 fn active_uin_from_session() -> Option<String> {
-    if let Ok(text) = std::fs::read_to_string("session.json") {
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-            if let Some(uin) = val.pointer("/login/uin").and_then(|v| v.as_str()) {
-                if !uin.is_empty() {
-                    return Some(uin.to_string());
-                }
-            }
-        }
-    }
-    None
+    crate::session_vault::read_session_uin(std::path::Path::new("session.json"))
 }
 
 fn active_uin_resolved() -> Option<String> {
@@ -2728,7 +2729,10 @@ fn probe_video_metadata(path: &std::path::Path, bytes: &[u8]) -> (u64, u32, u32)
             let mut nums = txt.lines().filter_map(|l| l.trim().parse::<f64>().ok());
             let w = nums.next().map(|v| v as u32).unwrap_or(0);
             let h = nums.next().map(|v| v as u32).unwrap_or(0);
-            let dur = nums.next().map(|v| (v * 1000.0).max(0.0) as u64).unwrap_or(0);
+            let dur = nums
+                .next()
+                .map(|v| (v * 1000.0).max(0.0) as u64)
+                .unwrap_or(0);
             if w > 0 || h > 0 || dur > 0 {
                 return (
                     dur,
@@ -2748,9 +2752,7 @@ fn generate_video_thumbnail_jpeg(
 ) -> Option<Vec<u8>> {
     for ss in ["00:00:00.5", "0"] {
         let mut cmd = std::process::Command::new("ffmpeg");
-        cmd.args(["-y", "-ss", ss, "-i"])
-            .arg(video_path)
-            .args([
+        cmd.args(["-y", "-ss", ss, "-i"]).arg(video_path).args([
                 "-vframes",
                 "1",
                 "-vf",
@@ -2775,7 +2777,11 @@ fn generate_video_thumbnail_jpeg(
         }
     }
 
-    let (tw, th) = if height > width { (270u32, 480u32) } else { (480u32, 270u32) };
+    let (tw, th) = if height > width {
+        (270u32, 480u32)
+    } else {
+        (480u32, 270u32)
+    };
     let mut img = image::RgbImage::from_pixel(tw, th, image::Rgb([24, 30, 42]));
     let cx = (tw / 2) as i32;
     let cy = (th / 2) as i32;
@@ -2792,7 +2798,10 @@ fn generate_video_thumbnail_jpeg(
     }
     let mut buf = Vec::new();
     image::DynamicImage::ImageRgb8(img)
-        .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Jpeg)
+        .write_to(
+            &mut std::io::Cursor::new(&mut buf),
+            image::ImageFormat::Jpeg,
+        )
         .ok()?;
     Some(buf)
 }
@@ -2831,12 +2840,21 @@ async fn upload_video_thumbnail(
         s.common_params()
     );
     let up_raw = s
-        .post_multipart(&url, "chunkContent", "video_thumb.jpg", "image/jpeg", jpeg_bytes)
+        .post_multipart(
+            &url,
+            "chunkContent",
+            "video_thumb.jpg",
+            "image/jpeg",
+            jpeg_bytes,
+        )
         .await
         .ok()?;
     let dec = s.maybe_decrypt(up_raw, s.session_key_bytes()).await;
     let data_node = dec.get("data").unwrap_or(&dec);
-    pick_str(data_node, &["normalUrl", "thumbUrl", "hdUrl", "oriUrl", "url"])
+    pick_str(
+        data_node,
+        &["normalUrl", "thumbUrl", "hdUrl", "oriUrl", "url"],
+    )
 }
 
 pub(crate) fn build_native_video_forward_params(
@@ -5432,14 +5450,20 @@ mod text_emoticon_tests {
     #[test]
     fn known_codes_become_emoji_and_spacing_is_kept() {
         assert_eq!(text_emoticons_to_emoji("/-strong"), "👍");
-        assert_eq!(text_emoticons_to_emoji("ok /-heart\n/-strong "), "ok ❤️\n👍 ");
+        assert_eq!(
+            text_emoticons_to_emoji("ok /-heart\n/-strong "),
+            "ok ❤️\n👍 "
+        );
     }
 
     #[test]
     fn unknown_codes_and_embedded_text_are_untouched() {
         assert_eq!(text_emoticons_to_emoji("/-xyz"), "/-xyz");
         assert_eq!(text_emoticons_to_emoji("a/-strong"), "a/-strong");
-        assert_eq!(text_emoticons_to_emoji("path /-strong/x"), "path /-strong/x");
+        assert_eq!(
+            text_emoticons_to_emoji("path /-strong/x"),
+            "path /-strong/x"
+        );
         // Code stays verbatim (fenced blocks and inline spans), text around it converts.
         assert_eq!(
             text_emoticons_to_emoji("/-ok\n```\necho /-strong\n```\n/-heart"),
@@ -5575,7 +5599,6 @@ pub async fn send_reaction(
     let resp = s.post_form(&url, format!("params={params}")).await?;
     Ok(s.maybe_decrypt(resp, s.session_key_bytes()).await)
 }
-
 
 /// Delete a message for me (`deleteOneOneMessageV2` / `deleteGroupMessageV2` @ `compact-app-pc.js:14373319`, cmd `11779` / `11834`).
 pub async fn delete_message_for_me(
@@ -5767,7 +5790,10 @@ pub async fn recall_message(
         if st < 0 {
             crate::logger::log_error(
                 "chat::recall_message",
-                &format!("rejected msgId={} group={is_group} status={st} resp={dec}", msg.id),
+                &format!(
+                    "rejected msgId={} group={is_group} status={st} resp={dec}",
+                    msg.id
+                ),
             );
             anyhow::bail!("máy chủ từ chối thu hồi (status={st})");
         }
@@ -5930,11 +5956,45 @@ pub fn parse_pinned_conversations(resp: &Value) -> Vec<String> {
     out
 }
 
-/// Determine whether `thread_id` matches any pinned conversation identifier in `pinned_ids`.
-///
-/// Handles Zalo's prefix conventions:
-/// - Group threads (`is_group: true`) match `g{id}`, `group_{id}`, or unadorned `{id}` (when not starting with `u`).
-/// - 1-1 User threads (`is_group: false`) match `u{id}` or unadorned `{id}` (when not starting with `g`).
+/// Normalize a group conversation ID to the bare domain representation.
+#[must_use]
+pub fn canonical_group_id(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let explicit = trimmed
+        .strip_prefix("group/")
+        .or_else(|| trimmed.strip_prefix("group_"))
+        .or_else(|| trimmed.strip_prefix("g_"))
+        .or_else(|| trimmed.strip_prefix("G_"));
+    let bare = explicit
+        .or_else(|| {
+            trimmed
+                .strip_prefix('g')
+                .or_else(|| trimmed.strip_prefix('G'))
+                .filter(|candidate| {
+                    !candidate.is_empty() && candidate.bytes().all(|b| b.is_ascii_digit())
+                })
+        })
+        .unwrap_or(trimmed)
+        .trim();
+    if bare.is_empty() || bare == "0" {
+        String::new()
+    } else {
+        bare.to_string()
+    }
+}
+
+/// Format a canonical group ID for Zalo API boundaries.
+#[must_use]
+pub fn group_wire_id(raw: &str) -> String {
+    let id = canonical_group_id(raw);
+    if id.is_empty() {
+        String::new()
+    } else {
+        format!("g{id}")
+    }
+}
+
+/// Determine whether `thread_id` matches a pinned conversation identifier.
 pub fn is_pinned_in_list(thread_id: &str, is_group: bool, pinned_ids: &[String]) -> bool {
     let clean = thread_id
         .trim_start_matches("group_")
@@ -6966,8 +7026,8 @@ pub async fn poll_new_messages(
         .iter()
         .filter(|t| !t.id.is_empty())
         .map(|t| {
-            if t.is_group && !t.id.starts_with('g') && !t.id.starts_with("group_") {
-                format!("g{}", t.id)
+            if t.is_group {
+                group_wire_id(&t.id)
             } else {
                 t.id.clone()
             }
@@ -7137,7 +7197,9 @@ fn extract_content_text(v: &Value) -> Option<String> {
                                 }
                             }
                         }
-                        Value::String(s) if s.trim().starts_with('{') || s.trim().starts_with('[') => {
+                        Value::String(s)
+                            if s.trim().starts_with('{') || s.trim().starts_with('[') =>
+                        {
                             if let Some(inner) = extract_content_text(nested) {
                                 if !inner.is_empty() {
                                     return Some(inner);
@@ -7267,8 +7329,8 @@ pub fn is_zalo_photo_cdn_url(url: &str) -> bool {
     }
     // Direct image file extensions anywhere (kể cả jxl/heic/avif Zalo dùng, #118)
     if [
-        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".ico", ".jfif", ".tif", ".tiff",
-        ".tga", ".qoi", ".jxl", ".heic", ".heif", ".avif", ".svg",
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".ico", ".jfif", ".tif", ".tiff", ".tga",
+        ".qoi", ".jxl", ".heic", ".heif", ".avif", ".svg",
     ]
     .iter()
     .any(|ext| path_part.ends_with(ext))
@@ -7402,7 +7464,10 @@ pub fn resolve_attachment_file_name(title: Option<&str>, text: &str, url: &str) 
 
 pub(crate) fn is_video_file_extension(ext: &str) -> bool {
     matches!(
-        ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str(),
+        ext.trim()
+            .trim_start_matches('.')
+            .to_ascii_lowercase()
+            .as_str(),
         "mp4" | "mov" | "mkv" | "webm" | "avi"
     )
 }
@@ -7432,15 +7497,20 @@ fn extract_link_info(
             // href là chính, nhưng nhiều payload ảnh/video chỉ có normalUrl/hdUrl/oriUrl/url/videoUrl
             // hoặc mỗi thumb (#118) — fallback theo thứ tự để không mất URL.
             let href = [
-                "href", "normalUrl", "hdUrl", "oriUrl", "url", "videoUrl", "playUrl", "thumb",
+                "href",
+                "normalUrl",
+                "hdUrl",
+                "oriUrl",
+                "url",
+                "videoUrl",
+                "playUrl",
+                "thumb",
                 "hd",
             ]
             .iter()
             .filter_map(|k| o.get(*k).and_then(Value::as_str))
             .map(str::trim)
-            .find(|h| {
-                !h.is_empty() && (h.starts_with("http://") || h.starts_with("https://"))
-            })
+            .find(|h| !h.is_empty() && (h.starts_with("http://") || h.starts_with("https://")))
             .map(str::to_string);
             let Some(url) = href else {
                 return (None, None, None, None, None);
@@ -7553,9 +7623,6 @@ fn extract_link_info(
             }
             if is_video {
                 src = Some("Video Zalo".to_string());
-                if file_ext.is_none() {
-                    file_ext = Some("mp4".to_string());
-                }
                 if title.is_none()
                     || title
                         .as_deref()
@@ -7588,8 +7655,7 @@ fn parse_embedded_json(v: &Value) -> Option<Value> {
         Value::Object(_) | Value::Array(_) => Some(v.clone()),
         Value::String(s) => {
             let t = s.trim();
-            if (t.starts_with('{') && t.ends_with('}'))
-                || (t.starts_with('[') && t.ends_with(']'))
+            if (t.starts_with('{') && t.ends_with('}')) || (t.starts_with('[') && t.ends_with(']'))
             {
                 serde_json::from_str::<Value>(t).ok()
             } else {
@@ -7620,9 +7686,7 @@ fn pick_action_url(o: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<
     keys.iter()
         .filter_map(|k| o.get(*k).and_then(Value::as_str))
         .map(str::trim)
-        .find(|s| {
-            s.starts_with("http://") || s.starts_with("https://") || s.starts_with("zalo://")
-        })
+        .find(|s| s.starts_with("http://") || s.starts_with("https://") || s.starts_with("zalo://"))
         .map(str::to_string)
 }
 
@@ -7781,7 +7845,10 @@ fn build_oa_list_card(arr: &[Value]) -> Option<OaRichCard> {
 }
 
 /// Extract structured OA / MiniApp / ZInstant / ECard rich card metadata from a Zalo wire payload.
-pub(crate) fn extract_oa_rich_card(msg_type: &str, raw_content_val: Option<&Value>) -> Option<OaRichCard> {
+pub(crate) fn extract_oa_rich_card(
+    msg_type: &str,
+    raw_content_val: Option<&Value>,
+) -> Option<OaRichCard> {
     let raw = raw_content_val?;
     let parsed = parse_embedded_json(raw)?;
 
@@ -7821,10 +7888,7 @@ pub(crate) fn extract_oa_rich_card(msg_type: &str, raw_content_val: Option<&Valu
     let meta_val = zinstant_val.as_ref().or(params_val.as_ref());
 
     if msg_type == "chat.ecard" {
-        let ecard_type = obj
-            .get("type")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let ecard_type = obj.get("type").and_then(Value::as_str).unwrap_or_default();
         if ecard_type == "7" || ecard_type == "client.onboarding" {
             return None;
         }
@@ -7876,7 +7940,8 @@ pub(crate) fn extract_oa_rich_card(msg_type: &str, raw_content_val: Option<&Valu
         }
     }
 
-    let has_http_href = pick_http_url(obj, &["href", "normalUrl", "hdUrl", "oriUrl", "url"]).is_some();
+    let has_http_href =
+        pick_http_url(obj, &["href", "normalUrl", "hdUrl", "oriUrl", "url"]).is_some();
     let banner_thumb = pick_http_url(
         obj,
         &["thumb", "thumbUrl", "image", "banner", "cover", "icon"],
@@ -7926,7 +7991,9 @@ pub(crate) fn extract_oa_rich_card(msg_type: &str, raw_content_val: Option<&Valu
     }
 
     let is_miniapp = action_str.contains("miniapp")
-        || url.as_deref().is_some_and(|u| u.starts_with("zalo://") || u.contains("mini.zalo.me"))
+        || url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("zalo://") || u.contains("mini.zalo.me"))
         || meta_val
             .and_then(Value::as_object)
             .is_some_and(|m| m.contains_key("appId") || m.contains_key("miniAppId"));
@@ -8058,9 +8125,9 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
         if link_thumb.is_none() {
             link_thumb = link_url.clone();
         }
-        let is_raw_token_title = link_title.as_deref().is_some_and(|t| {
-            t.len() > 20 && !t.contains(' ') && !t.contains('.')
-        });
+        let is_raw_token_title = link_title
+            .as_deref()
+            .is_some_and(|t| t.len() > 20 && !t.contains(' ') && !t.contains('.'));
         if link_title.is_none() || is_raw_token_title {
             link_title = Some("Video".to_string());
         }
@@ -8419,9 +8486,7 @@ fn parse_chat_message(it: &Value) -> Option<ChatMessage> {
     } else if is_file_msg {
         crate::message_model::MessageKind::File
     } else if msg_type == "chat.list.action"
-        || oa_card
-            .as_ref()
-            .is_some_and(|c| c.card_type == "oa_list")
+        || oa_card.as_ref().is_some_and(|c| c.card_type == "oa_list")
     {
         crate::message_model::MessageKind::Action
     } else if matches!(
@@ -9883,7 +9948,6 @@ pub async fn update_pinned_conversation(
     Ok(s.maybe_decrypt(resp, s.session_key_bytes()).await)
 }
 
-
 /// Mark a conversation as unread or read (`addMarkAsUnread` / `removeMarkAsUnread` @ `compact-app-pc.js:14299958`, cmd `12013` / `12014`).
 pub async fn set_unread_mark(
     s: &Session,
@@ -9930,7 +9994,6 @@ pub async fn set_unread_mark(
     let resp = s.post_form(&url, format!("params={params}")).await?;
     Ok(s.maybe_decrypt(resp, s.session_key_bytes()).await)
 }
-
 
 /// Wire action code for muting a conversation (`SET_MUTE` in Official Zalo PC JS).
 pub const MUTE_ACTION_SET: u8 = 1;
@@ -10104,8 +10167,8 @@ pub fn extract_mute_controls(data_node: &Value, now_unix: i64) -> Vec<MuteContro
                 .filter(|&ts| ts > 0)
                 .map(|ts| if ts > 100_000_000_000 { ts / 1000 } else { ts })
         };
-        let base_time = parse_positive_time("systemTime")
-            .or_else(|| parse_positive_time("startTime"));
+        let base_time =
+            parse_positive_time("systemTime").or_else(|| parse_positive_time("startTime"));
         let current_time = parse_positive_time("currentTime");
 
         let is_set = match act {
@@ -10902,6 +10965,7 @@ pub enum MobileSyncControlEvent {
     /// `act == "transfer_error"`, `upload_batch` with `err != 0`, or fatal mobile status (9/10).
     SyncV2Error {
         sync_id: String,
+        idx: Option<u32>,
         err: i64,
         message: String,
         is_last: bool,
@@ -10969,7 +11033,8 @@ pub fn extract_mobile_sync_controls(data_node: &Value) -> Vec<MobileSyncControlE
             crate::logger::log_sync(&format!(
                 "ctrl transfer_sync2: act={act} sync={sid_log} status={st_log:?} batchType={bt_log:?} err={err_log:?} isLast={last_log:?} has_url={has_url}"
             ));
-        } else if matches!(act_type, "transfer_msg" | "syncmsgmb") && act != "transfer_after_login" {
+        } else if matches!(act_type, "transfer_msg" | "syncmsgmb") && act != "transfer_after_login"
+        {
             let ua_log = parsed_data
                 .get("user_action")
                 .and_then(|v| v.as_i64().or_else(|| v.as_str()?.parse().ok()));
@@ -11025,12 +11090,14 @@ pub fn extract_mobile_sync_controls(data_node: &Value) -> Vec<MobileSyncControlE
                     8 => out.push(MobileSyncControlEvent::MobileBusyRestoring),
                     9 => out.push(MobileSyncControlEvent::SyncV2Error {
                         sync_id: sid,
+                        idx: None,
                         err: 1105,
                         message: "Điện thoại hết dung lượng trống".to_string(),
                         is_last: true,
                     }),
                     10 => out.push(MobileSyncControlEvent::SyncV2Error {
                         sync_id: sid,
+                        idx: None,
                         err: 1107,
                         message: "Zalo trên điện thoại đã đăng xuất".to_string(),
                         is_last: true,
@@ -11071,6 +11138,10 @@ pub fn extract_mobile_sync_controls(data_node: &Value) -> Vec<MobileSyncControlE
                         .to_string();
                     out.push(MobileSyncControlEvent::SyncV2Error {
                         sync_id: sid,
+                        idx: parsed_data
+                            .get("idx")
+                            .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                            .and_then(|v| u32::try_from(v).ok()),
                         err,
                         message,
                         is_last: is_last || batch_type == 2,
@@ -11128,6 +11199,10 @@ pub fn extract_mobile_sync_controls(data_node: &Value) -> Vec<MobileSyncControlE
                     .to_string();
                 out.push(MobileSyncControlEvent::SyncV2Error {
                     sync_id: sid,
+                    idx: parsed_data
+                        .get("idx")
+                        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
+                        .and_then(|v| u32::try_from(v).ok()),
                     err,
                     message,
                     is_last: is_last || batch_type == 2,
@@ -11263,7 +11338,10 @@ pub fn parse_hidden_conversations(resp: &Value) -> (Vec<String>, String) {
 }
 
 /// Apply the authoritative hidden-thread set to every loaded conversation.
-pub fn apply_hidden_threads(threads: &mut [Thread], hidden_ids: &std::collections::HashSet<String>) {
+pub fn apply_hidden_threads(
+    threads: &mut [Thread],
+    hidden_ids: &std::collections::HashSet<String>,
+) {
     for t in threads.iter_mut() {
         t.presentation.hidden = hidden_ids.contains(&t.id);
     }
@@ -11278,7 +11356,6 @@ pub fn verify_hidden_pin(input: &str, pin_hash: &str) -> bool {
     }
     crate::crypto::md5_hex(trimmed).eq_ignore_ascii_case(hash)
 }
-
 
 /// Delete conversation history for me (`deleteOneOneConversationV2` / `deleteGroupConversationV2` @ `compact-app-pc.js:14374881`, cmd `11778` / `11835`).
 pub async fn delete_conversation(
@@ -11356,11 +11433,7 @@ pub async fn leave_group(s: &Session, grid: &str, silent: bool) -> Result<Value>
         "language": "vi"
     });
     let params = s.encoded_params(&body)?;
-    let url = format!(
-        "{}/api/group/leave?{}",
-        s.domains.group,
-        s.common_params()
-    );
+    let url = format!("{}/api/group/leave?{}", s.domains.group, s.common_params());
     let resp = s.post_form(&url, format!("params={params}")).await?;
     let resp = s.maybe_decrypt(resp, s.session_key_bytes()).await;
     if let Some(code) = resp.get("error_code").and_then(Value::as_i64) {
@@ -11455,9 +11528,13 @@ mod tests {
 
     #[test]
     fn media_group_layout_ignores_standalone_photos() {
-        let single = json!({ "params": "{\"width\":800,\"is_group_layout\":0,\"group_layout_id\":\"9\"}" });
+        let single =
+            json!({ "params": "{\"width\":800,\"is_group_layout\":0,\"group_layout_id\":\"9\"}" });
         assert_eq!(MediaGroupLayout::from_content(&single), None);
-        assert_eq!(MediaGroupLayout::from_content(&json!({ "href": "x" })), None);
+        assert_eq!(
+            MediaGroupLayout::from_content(&json!({ "href": "x" })),
+            None
+        );
         assert_eq!(MediaGroupLayout::from_content(&json!("plain text")), None);
     }
 
@@ -11472,7 +11549,10 @@ mod tests {
         assert_eq!(params["totalItemInGroup"], json!(3));
         let ext: Value = serde_json::from_str(params["extMsgProp"].as_str().expect("string"))
             .expect("extMsgProp is JSON");
-        assert_eq!(ext, json!({ "groupMediaMsg": { "groupLayoutId": "1731100000000" } }));
+        assert_eq!(
+            ext,
+            json!({ "groupMediaMsg": { "groupLayoutId": "1731100000000" } })
+        );
         assert_eq!(params["photoId"], json!(42));
     }
 
@@ -13207,6 +13287,7 @@ mod send_identity_tests {
             evs[1],
             MobileSyncControlEvent::SyncV2Error {
                 sync_id: "s1".into(),
+                idx: None,
                 err: 1120,
                 message: "partition missing".into(),
                 is_last: false,
@@ -13231,6 +13312,7 @@ mod send_identity_tests {
             evs[4],
             MobileSyncControlEvent::SyncV2Error {
                 sync_id: "s1".into(),
+                idx: None,
                 err: 1031,
                 message: "timeout".into(),
                 is_last: true,
@@ -13833,19 +13915,11 @@ mod send_identity_tests {
             Some("8398973008300".to_string())
         );
         assert_eq!(
-            next_cloud_history_cursor(
-                &thread,
-                Some("8398973008356".into()),
-                "8398973008356"
-            ),
+            next_cloud_history_cursor(&thread, Some("8398973008356".into()), "8398973008356"),
             Some("8398973008300".to_string())
         );
         assert_eq!(
-            next_cloud_history_cursor(
-                &thread,
-                Some("8398973008200".into()),
-                "8398973008300"
-            ),
+            next_cloud_history_cursor(&thread, Some("8398973008200".into()), "8398973008300"),
             Some("8398973008200".to_string())
         );
         assert_eq!(
@@ -14031,7 +14105,9 @@ mod send_identity_tests {
         });
         let cm = parse_chat_message(&ecard_msg).expect("should parse ecard");
         assert_eq!(cm.kind, crate::message_model::MessageKind::WebContent);
-        let card = cm.effective_oa_card().expect("ecard should produce oa_card");
+        let card = cm
+            .effective_oa_card()
+            .expect("ecard should produce oa_card");
         assert_eq!(card.card_type, "ecard");
         assert_eq!(card.buttons.len(), 1);
         assert_eq!(card.buttons[0].label, "Gửi lời chúc");
@@ -14048,9 +14124,15 @@ mod send_identity_tests {
             }
         });
         let malformed = parse_chat_message(&malformed_msg).expect("should not panic on bad json");
-        assert_eq!(malformed.kind, crate::message_model::MessageKind::WebContent);
         assert_eq!(
-            malformed.effective_oa_card().and_then(|c| c.title).as_deref(),
+            malformed.kind,
+            crate::message_model::MessageKind::WebContent
+        );
+        assert_eq!(
+            malformed
+                .effective_oa_card()
+                .and_then(|c| c.title)
+                .as_deref(),
             Some("Bản tin thời tiết")
         );
     }

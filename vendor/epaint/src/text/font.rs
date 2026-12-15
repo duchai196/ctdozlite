@@ -85,7 +85,7 @@ pub struct FontImpl {
 }
 
 impl FontImpl {
-    pub fn new(
+    pub(super) fn new(
         atlas: Arc<Mutex<TextureAtlas>>,
         pixels_per_point: f32,
         name: String,

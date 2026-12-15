@@ -66,6 +66,25 @@ pub const CMD_SYNC_MOBILE_WAKE_UP: u16 = 592;
 
 static WS_OUTBOUND_TX: std::sync::Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>> =
     std::sync::Mutex::new(None);
+static WS_ACTIVE_AUTHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_connected() -> bool {
+    WS_ACTIVE_AUTHED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub async fn wait_until_connected(timeout: Duration, cancel: impl Fn() -> bool) -> bool {
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if cancel() {
+            return false;
+        }
+        if is_connected() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    is_connected()
+}
 
 /// Send a raw encoded frame over the active `zpw_ws` WebSocket if connected.
 pub fn send_ws_frame(cmd: u16, sub_cmd: u8, version: u8, data: Option<&Value>) -> bool {
@@ -238,7 +257,11 @@ fn inflate(buf: &[u8]) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         match make(buf).read_to_end(&mut out) {
             Ok(_) if !out.is_empty() => {
-                trace(format!("inflate ok via {name}: {} -> {} bytes", buf.len(), out.len()));
+                trace(format!(
+                    "inflate ok via {name}: {} -> {} bytes",
+                    buf.len(),
+                    out.len()
+                ));
                 return Ok(out);
             }
             Ok(_) => last_err = Some(anyhow!("{name}: empty output")),
@@ -377,7 +400,10 @@ fn build_url(sess: &Session, endpoint_idx: usize) -> String {
 fn queues_from_auth(auth: &Value) -> Vec<(u16, u8)> {
     let mut out: Vec<(u16, u8)> = Vec::new();
     for key in ["ctrl_qCmds", "qCmds"] {
-        if let Some(arr) = auth.pointer(&format!("/data/{key}")).and_then(|v| v.as_array()) {
+        if let Some(arr) = auth
+            .pointer(&format!("/data/{key}"))
+            .and_then(|v| v.as_array())
+        {
             for q in arr {
                 let cmd = q.get("cmd").and_then(|v| v.as_u64());
                 let sub = q.get("subCmd").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -408,13 +434,7 @@ fn pull_frame(cmd: u16, sub_cmd: u8, req_id: &str) -> Vec<u8> {
     encode_frame(cmd, sub_cmd, 1, Some(&data))
 }
 
-fn pull_next_frame(
-    cmd: u16,
-    sub_cmd: u8,
-    req_id: &str,
-    last_id: Value,
-    pre_ids: Value,
-) -> Vec<u8> {
+fn pull_next_frame(cmd: u16, sub_cmd: u8, req_id: &str, last_id: Value, pre_ids: Value) -> Vec<u8> {
     let data = json!({
         "first": false,
         "reqId": req_id,
@@ -449,16 +469,16 @@ enum SocketRole {
 fn spawn_with_role(sess: Session, role: SocketRole) -> mpsc::UnboundedReceiver<WsEvent> {
     let (tx, rx) = mpsc::unbounded_channel();
     tokio::spawn(async move {
-        let mut backoff = 2u64;
+        let mut backoff = 1u64;
         let mut endpoint_idx = 0usize;
         loop {
-            let mut had_auth = false;
-            match run_once(&sess, &tx, endpoint_idx, role, &mut had_auth).await {
+            let mut authed_at = None;
+            match run_once(&sess, &tx, endpoint_idx, role, &mut authed_at).await {
                 Ok(reason) => trace(format!("closed: {reason}")),
                 Err(e) => trace(format!("error: {e:#}")),
             }
-            if had_auth {
-                backoff = 2;
+            if role == SocketRole::Active {
+                WS_ACTIVE_AUTHED.store(false, std::sync::atomic::Ordering::Release);
             }
             if tx.is_closed() {
                 break;
@@ -467,9 +487,15 @@ fn spawn_with_role(sess: Session, role: SocketRole) -> mpsc::UnboundedReceiver<W
             endpoint_idx = endpoint_idx.wrapping_add(1);
             tokio::select! {
                 _ = tx.closed() => break,
-                _ = tokio::time::sleep(Duration::from_secs(backoff)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(if authed_at.is_some_and(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(10)) { 1 } else { backoff })) => {}
             }
-            backoff = (backoff * 2).min(30);
+            backoff = if authed_at
+                .is_some_and(|t: std::time::Instant| t.elapsed() >= Duration::from_secs(10))
+            {
+                2
+            } else {
+                (backoff * 2).min(30)
+            };
         }
     });
     rx
@@ -480,7 +506,7 @@ async fn run_once(
     tx: &mpsc::UnboundedSender<WsEvent>,
     endpoint_idx: usize,
     role: SocketRole,
-    had_auth: &mut bool,
+    authed_at: &mut Option<std::time::Instant>,
 ) -> Result<String> {
     let url = build_url(sess, endpoint_idx);
     trace(format!("connect {url}"));
@@ -630,7 +656,8 @@ async fn run_once(
                         return Err(anyhow!("auth rejected: {text}"));
                     }
                     authed = true;
-                    *had_auth = true;
+                    *authed_at = Some(std::time::Instant::now());
+                    if role == SocketRole::Active { WS_ACTIVE_AUTHED.store(true, std::sync::atomic::Ordering::Release); }
                     let _ = tx.send(WsEvent { cmd, sub_cmd, version, payload: auth.clone() });
 
                     for (qcmd, qsub) in queues_from_auth(&auth) {

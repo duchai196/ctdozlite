@@ -18,7 +18,6 @@ pub const ZPW_VER: &str = "694";
 pub const ZPW_TYPE: &str = "30";
 pub const CONFIG_DOMAIN: &str = "zaloapp.com";
 
-
 // ---------------------------------------------------------------------------
 // Client-Side Privacy Blocker (block outbound typing / delivered / seen)
 // ---------------------------------------------------------------------------
@@ -833,14 +832,10 @@ impl Session {
         ];
         for (base_url, domain) in domain_seeds {
             if let Ok(url) = reqwest::Url::parse(base_url) {
-                self.jar.add_cookie_str(
-                    &format!("zpw_sek={v}; Domain={domain}; Path=/"),
-                    &url,
-                );
-                self.jar.add_cookie_str(
-                    &format!("zpw_sek={v}; Domain=.{domain}; Path=/"),
-                    &url,
-                );
+                self.jar
+                    .add_cookie_str(&format!("zpw_sek={v}; Domain={domain}; Path=/"), &url);
+                self.jar
+                    .add_cookie_str(&format!("zpw_sek={v}; Domain=.{domain}; Path=/"), &url);
             }
         }
         let hosts = [
@@ -1060,8 +1055,9 @@ impl Session {
             expired_at: self.expired_at,
             proxy_url: self.proxy_url.clone(),
         };
-        let text = serde_json::to_string_pretty(&saved)?;
-        crate::data_dir::write_private_atomic(std::path::Path::new(path), text.as_bytes())?;
+        let plain = zeroize::Zeroizing::new(serde_json::to_vec(&saved)?);
+        let sealed = crate::session_vault::seal_session_json(&plain)?;
+        crate::data_dir::write_private_atomic(std::path::Path::new(path), &sealed)?;
         Ok(())
     }
 
@@ -1087,8 +1083,15 @@ impl Session {
     /// Load a previously saved session from disk and restore cookies, keys, and endpoints.
     pub fn load_from_file(&mut self, path: &str) -> Result<()> {
         use base64::Engine;
-        let text = std::fs::read_to_string(path)?;
-        let saved: SavedSession = serde_json::from_str(&text)?;
+        let raw = std::fs::read_to_string(path)?;
+        let opened = crate::session_vault::open_session_json(&raw)?;
+        let saved: SavedSession = serde_json::from_str(opened.plaintext.as_str())?;
+        if opened.was_legacy_plaintext {
+            if let Ok(sealed) = crate::session_vault::seal_session_json(opened.plaintext.as_bytes())
+            {
+                let _ = crate::data_dir::write_private_atomic(std::path::Path::new(path), &sealed);
+            }
+        }
 
         if self.proxy_url.is_none() {
             if let Some(ref p) = saved.proxy_url {
@@ -1102,7 +1105,8 @@ impl Session {
         };
         // Session cũ lưu "DESKTOP" cứng (macOS không có COMPUTERNAME) — thay bằng
         // hostname thật để phone hiển thị/match đúng tên máy khi sync.
-        self.computer_name = if saved.computer_name.trim().is_empty() || saved.computer_name == "DESKTOP" {
+        self.computer_name =
+            if saved.computer_name.trim().is_empty() || saved.computer_name == "DESKTOP" {
             Self::real_computer_name()
         } else {
             saved.computer_name
@@ -1692,8 +1696,10 @@ mod tests {
         source.session_key = Some("fixture-session-key".into());
         source.zpw_sek = Some("fixture-auth-token".into());
         source.save_to_file(path.to_str().unwrap()).unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        let saved: SavedSession = serde_json::from_slice(&bytes).unwrap();
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(crate::session_vault::is_vault_envelope(&raw));
+        let opened = crate::session_vault::open_session_json(&raw).unwrap();
+        let saved: SavedSession = serde_json::from_str(opened.plaintext.as_str()).unwrap();
         assert_eq!(saved.computer_name, "fixture-device");
         assert_eq!(saved.session_key.as_deref(), Some("fixture-session-key"));
         let mut restored = Session::new(false, false, false).unwrap();
