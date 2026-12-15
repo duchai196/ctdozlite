@@ -9505,7 +9505,7 @@ impl ZaloGuiApp {
                                         } else if ui.input(|i| i.key_pressed(Key::Tab))
                                             || (send_via_enter
                                                 && !is_ime_busy
-                                                && (response.has_focus() || response.lost_focus()))
+                                                && response.has_focus())
                                         {
                                             if let Some(cand) =
                                                 mention_candidates.get(self.composer_mention_selected)

@@ -2935,12 +2935,15 @@ impl ZaloGuiApp {
                             {
                                 let is_thread_hidden =
                                     is_hidden_target || existing.presentation.hidden;
+                                // The settings map is authoritative once present; cached thread
+                                // metadata can outlive an explicit unmute or a mute expiry.
                                 let is_thread_muted = is_thread_hidden
                                     || settings_muted_until.is_some()
-                                    || existing.presentation.muted
-                                    || existing.unread.is_muted()
-                                    || nt.presentation.muted
-                                    || nt.unread.is_muted();
+                                    || (self.settings.muted_threads.get(&nt.id).is_none()
+                                        && (existing.presentation.muted
+                                            || existing.unread.is_muted()
+                                            || nt.presentation.muted
+                                            || nt.unread.is_muted()));
                                 let was_empty = existing.messages.is_empty();
                                 let old_len = existing.messages.len();
                                 let old_max_ts = existing
@@ -4809,6 +4812,14 @@ impl ZaloGuiApp {
                             t.unread.muted_until = None;
                             t.unread.settings_fresh = true;
                             t.unread.fresh = true;
+                        }
+                    }
+                    // A complete mute snapshot clears stale cached flags for expired entries.
+                    for t in &mut self.threads {
+                        if !mute_map.contains_key(&t.id) {
+                            t.presentation.muted = false;
+                            t.unread.muted = false;
+                            t.unread.muted_until = None;
                         }
                     }
                     self.persist_threads_async();
