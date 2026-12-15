@@ -1,6 +1,7 @@
 use super::*;
 /// Compute optimal Zoom-style gallery tile rectangles so each tile (`aspect` width/height)
 /// has maximum area and the bottom row is horizontally centered.
+#[allow(dead_code)]
 pub(crate) fn compute_call_gallery_tiles(
     count: usize,
     rect: Rect,
@@ -63,6 +64,7 @@ pub(crate) fn compute_call_gallery_tiles(
 }
 
 /// Compute per-stream aspect-preserving tile rectangles (e.g. mobile portrait `9:16` next to PC landscape `16:9`).
+#[allow(dead_code)]
 pub(crate) fn compute_call_fit_aspects(aspects: &[f32], rect: Rect, gap: f32) -> Vec<Rect> {
     let box_w = rect.width();
     let box_h = rect.height();
@@ -125,6 +127,7 @@ pub(crate) fn compute_call_fit_aspects(aspects: &[f32], rect: Rect, gap: f32) ->
 }
 
 /// Compute Speaker View layout: `(main_stage_rect, thumbnail_strip_rects)`.
+#[allow(dead_code)]
 pub(crate) fn compute_call_speaker_layout(
     strip_count: usize,
     rect: Rect,
@@ -182,6 +185,7 @@ pub(crate) fn compute_call_speaker_layout(
 }
 
 /// Compute maximum remote tiles per page in Gallery View based on minimum readable tile width (`170px`).
+#[allow(dead_code)]
 pub(crate) fn compute_call_per_page(stage_w: f32) -> usize {
     let min_tile_w = 170.0_f32;
     let cols = (stage_w / min_tile_w).floor().clamp(1.0, 4.0) as usize;

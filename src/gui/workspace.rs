@@ -52,6 +52,7 @@ pub(crate) fn compute_compact_drawer_width(screen_w: f32) -> f32 {
 }
 
 /// Computes total width reserved for the right-aligned action buttons in the Chat Header.
+#[cfg(test)]
 pub(crate) fn compute_chat_header_actions_width(is_group: bool, is_narrow_w: bool) -> f32 {
     // Buttons: search(34) + vanish(34) + audio(34) + video(96 or 34) + divider(8) + drawer(34) + gaps(20)
     let vid_w = if is_group && !is_narrow_w { 96.0 } else { 34.0 };
