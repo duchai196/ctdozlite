@@ -205,32 +205,19 @@ void ctdozlite_macos_set_theme_callback(void (*cb)(void)) {
 }
 
 static int ctdozlite_read_system_dark_mode(void) {
-    CFPreferencesAppSynchronize(kCFPreferencesAnyApplication);
-    CFPropertyListRef val = CFPreferencesCopyAppValue(
-        CFSTR("AppleInterfaceStyle"),
-        kCFPreferencesAnyApplication
-    );
-    int is_dark = 0;
-    if (val != NULL) {
-        if (CFGetTypeID(val) == CFStringGetTypeID()) {
-            is_dark = (CFStringCompare(
-                (CFStringRef)val,
-                CFSTR("Dark"),
-                kCFCompareCaseInsensitive
-            ) == kCFCompareEqualTo) ? 1 : 0;
-        }
-        CFRelease(val);
-    }
-    return is_dark;
+    // Window overrides must not affect the system preference.
+    NSAppearanceName match = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:
+        @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    return [match isEqualToString:NSAppearanceNameDarkAqua] ? 1 : 0;
 }
 
 int ctdozlite_macos_is_system_dark_mode(void) {
-    int cached = atomic_load(&g_macos_system_dark);
-    if (cached < 0) {
-        cached = ctdozlite_read_system_dark_mode();
-        atomic_store(&g_macos_system_dark, cached);
+    if ([NSThread isMainThread]) {
+        int dark = ctdozlite_read_system_dark_mode();
+        atomic_store(&g_macos_system_dark, dark);
+        return dark;
     }
-    return cached;
+    return atomic_load(&g_macos_system_dark) > 0;
 }
 
 static int64_t ctdozlite_uptime_ms(void) {

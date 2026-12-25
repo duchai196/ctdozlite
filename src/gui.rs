@@ -1367,11 +1367,7 @@ impl Default for AppSettings {
             friend_src_qr: true,
             friend_src_group: true,
             friend_src_card: true,
-            theme_mode: if cfg!(target_os = "macos") {
-                "system".into()
-            } else {
-                "dark".into()
-            },
+            theme_mode: "system".into(),
             use_avatar_as_wallpaper: false,
             font_family: "default".into(),
             font_scale: 1.0,
@@ -1986,7 +1982,7 @@ impl ZaloGuiApp {
 
         let app = Self {
             dark_mode,
-            theme_dirty: false,
+            theme_dirty: true,
             cached_palette: initial_palette,
             is_logged_in,
             user_name,
@@ -5494,11 +5490,12 @@ impl ZaloGuiApp {
             #[cfg(target_os = "macos")]
             {
                 macos_glass::sync_vibrancy_theme(self.dark_mode);
-                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(if self.dark_mode {
-                    egui::SystemTheme::Dark
-                } else {
-                    egui::SystemTheme::Light
-                }));
+                let window_theme = match self.settings.theme_mode.as_str() {
+                    "system" => egui::SystemTheme::SystemDefault,
+                    _ if self.dark_mode => egui::SystemTheme::Dark,
+                    _ => egui::SystemTheme::Light,
+                };
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(window_theme));
             }
             self.theme_dirty = false;
         }
@@ -6347,43 +6344,7 @@ impl ZaloGuiApp {
                             }
                         }
 
-                        // Quick Theme Toggle
-                        #[cfg(target_os = "macos")]
-                        let (th_size, th_rounding) = (Vec2::new(28.0, 24.0), Rounding::same(6.0));
-                        #[cfg(not(target_os = "macos"))]
-                        let (th_size, th_rounding) = (Vec2::new(36.0, 32.0), Rounding::ZERO);
-                        let (th_rect, th_resp) = ui.allocate_exact_size(th_size, Sense::click());
-                        if th_resp.hovered() {
-                            ui.painter().rect_filled(th_rect, th_rounding, pal.bg_hover);
-                        }
-                        let th_icon = if self.dark_mode {
-                            lucide::SUN
-                        } else {
-                            lucide::MOON
-                        };
-                        ui.painter().text(
-                            th_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            th_icon,
-                            FontId::proportional(13.5),
-                            if th_resp.hovered() {
-                                pal.text_primary
-                            } else {
-                                pal.text_muted
-                            },
-                        );
-                        if th_resp
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("Chuyển đổi giao diện Sáng / Tối")
-                            .clicked()
-                        {
-                            self.dark_mode = !self.dark_mode;
-                            self.settings.theme_mode = "system".to_string();
-                            let _ = self.settings.save();
-                            self.theme_dirty = true;
-                        }
-
-                        buttons_left_x = th_rect.left();
+                        buttons_left_x = ui.cursor().right();
 
                         if let Some(ref upd) = self.update_info {
                             if upd.has_update && self.update_downloading && !compact_title_bar {

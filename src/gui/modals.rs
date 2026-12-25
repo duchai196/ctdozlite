@@ -408,26 +408,6 @@ impl ZaloGuiApp {
                             close_menu = true;
                         }
 
-                        let theme_lbl = if self.dark_mode {
-                            format!("{}  Chuyển giao diện Sáng", lucide::SUN)
-                        } else {
-                            format!("{}  Chuyển giao diện Tối", lucide::MOON)
-                        };
-                        if ui
-                            .add_sized(
-                                [200.0, 28.0],
-                                egui::Button::new(
-                                    RichText::new(theme_lbl).size(12.2).color(pal.text_primary),
-                                )
-                                .fill(Color32::TRANSPARENT),
-                            )
-                            .on_hover_cursor(CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            self.dark_mode = !self.dark_mode;
-                            self.theme_dirty = true;
-                            close_menu = true;
-                        }
                         let has_upd = self
                             .update_info
                             .as_ref()
@@ -1650,7 +1630,7 @@ impl ZaloGuiApp {
                                             (SettingsTab::Account, lucide::USER, "Tài khoản"),
                                             (SettingsTab::Privacy, lucide::LOCK, "Quyền riêng tư"),
                                             (SettingsTab::Sync, lucide::REFRESH, "Đồng bộ tin nhắn"),
-                                            (SettingsTab::Appearance, lucide::PAINTBRUSH, "Giao diện"),
+                                            (SettingsTab::Appearance, if self.dark_mode { lucide::MOON } else { lucide::SUN }, "Giao diện"),
                                             (SettingsTab::Notifications, lucide::BELL, "Thông báo"),
                                             (SettingsTab::Messages, lucide::MESSAGE_SQUARE, "Tin nhắn"),
                                             (SettingsTab::Utilities, lucide::SLIDERS, "Tiện ích"),
@@ -2502,6 +2482,7 @@ impl ZaloGuiApp {
                                                                         "{} Bắt đầu đồng bộ",
                                                                         lucide::REFRESH
                                                                     ))
+                                                                    .color(pal.text_primary)
                                                                     .size(13.0)
                                                                     .strong(),
                                                                 )
@@ -2540,7 +2521,7 @@ impl ZaloGuiApp {
                                                             if ui.button(RichText::new("Dừng").size(13.0)).clicked() {
                                                                 crate::history_sync::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
                                                             }
-                                                        } else if ui.button(RichText::new(format!("{} Đồng bộ Nhóm & Cloud", lucide::REFRESH)).size(13.0).strong()).clicked() {
+                                                        } else if ui.button(RichText::new(format!("{} Đồng bộ Nhóm & Cloud", lucide::REFRESH)).color(pal.text_primary).size(13.0).strong()).clicked() {
                                                             trigger_sync = true;
                                                         }
                                                     });
@@ -2557,7 +2538,7 @@ impl ZaloGuiApp {
                                                     ui.vertical(|ui| {
                                                         ui.label(RichText::new("Nhập dữ liệu tin nhắn từ file sao lưu (.db, .sqlite, .json) hoặc thư mục dữ liệu Zalo mà không làm mất tin nhắn hiện có.").color(pal.text_secondary).size(12.2));
                                                         ui.add_space(8.0);
-                                                        if ui.button(RichText::new("Chọn file sao lưu để nhập…").size(12.8).strong()).clicked() {
+                                                        if ui.button(RichText::new("Chọn file sao lưu để nhập…").color(pal.text_primary).size(12.8).strong()).clicked() {
                                                             pick_migrate_file = true;
                                                         }
                                                         ui.add_space(4.0);
@@ -6398,9 +6379,10 @@ impl ZaloGuiApp {
                             Rounding::same(8.0),
                             Stroke::new(1.0_f32, pal.border),
                         );
-                        draw_icon_refresh(
+                        draw_lucide_icon(
                             ui.painter(),
                             ref_rect.center(),
+                            lucide::REFRESH,
                             13.5,
                             if ref_resp.hovered() {
                                 pal.text_primary

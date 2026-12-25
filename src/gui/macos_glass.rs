@@ -203,7 +203,7 @@ pub(super) fn register_system_theme_waker(ctx: &eframe::egui::Context) {
     }
 }
 
-/// Returns `true` when the macOS system appearance (`AppleInterfaceStyle`) is currently Dark.
+/// Returns `true` when the macOS application appearance is currently Dark.
 pub(super) fn is_system_dark_mode() -> bool {
     unsafe { ctdozlite_macos_is_system_dark_mode() != 0 }
 }
