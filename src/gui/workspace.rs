@@ -31,6 +31,33 @@ pub(super) struct DrawerMediaCache {
     pub(super) pinned_msgs: Vec<(String, String, String, String)>,
 }
 
+fn show_chat_stream(
+    ui: &mut egui::Ui,
+    thread_id: &str,
+    height: f32,
+    jumping: bool,
+    force_bottom: bool,
+    render: impl FnOnce(&mut egui::Ui),
+) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let mut painted_y = 0.0;
+    let out = egui::ScrollArea::vertical()
+        .id_salt(Id::new(("chat_scroll", thread_id)))
+        .max_height(height)
+        .auto_shrink([false, false])
+        .stick_to_bottom(!jumping)
+        .animated(!force_bottom || jumping)
+        .show_viewport(ui, |ui, viewport| {
+            painted_y = viewport.min.y;
+            render(ui);
+        });
+    // egui adjusts the bottom offset after layout when history or media changes height.
+    let bottom = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    if !jumping && (out.state.offset.y - bottom).abs() < 0.5 && (painted_y - bottom).abs() > 0.5 {
+        ui.ctx().request_discard("align chat after content resize");
+    }
+    out
+}
+
 /// Computes the vertical height reserved for the central chat message ScrollArea
 /// so the composer toolbar and optional sticker picker remain visible on compact windows (e.g. 480x360).
 pub(crate) fn compute_chat_stream_height(avail_h: f32, reserved_bottom_h: f32) -> f32 {
@@ -7365,12 +7392,9 @@ impl ZaloGuiApp {
                         )
                     };
                     let was_forcing_bottom = self.force_scroll_to_bottom;
-                    let chat_scroll_out = egui::ScrollArea::vertical()
-                        .id_salt(Id::new(("chat_scroll", &thread_id)))
-                        .max_height(msg_area_height)
-                        .auto_shrink([false, false])
-                        .stick_to_bottom(jump_index.is_none())
-                        .show(ui, |ui| {
+                    let chat_scroll_out = show_chat_stream(
+                        ui, &thread_id, msg_area_height, jump_index.is_some(), was_forcing_bottom,
+                        |ui| {
                             egui::Frame::none()
                                 .inner_margin(Margin::symmetric(18.0, 12.0))
                                 .show(ui, |ui| {
@@ -7753,7 +7777,6 @@ impl ZaloGuiApp {
                                             if self.force_scroll_to_bottom {
                                                 ui.scroll_to_rect(bottom_rect, Some(Align::BOTTOM));
                                                 self.force_scroll_to_bottom = false;
-                                                ctx.request_discard("scroll chat to bottom");
                                             }
                                         }
                                     }
@@ -11567,6 +11590,27 @@ impl ZaloGuiApp {
 #[cfg(test)]
 mod quote_navigation_tests {
     use super::*;
+
+    #[test]
+    fn chat_stays_at_bottom_on_open_and_after_media_resize() {
+        let ctx = egui::Context::default();
+        for (index, height) in [1500.0, 2300.0, 1700.0].into_iter().enumerate() {
+            let mut visible = false;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    show_chat_stream(ui, "group", 200.0, false, index == 0, |ui| {
+                        ui.add_space(height);
+                        let (end, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                        if index == 0 {
+                            ui.scroll_to_rect(end, Some(Align::BOTTOM));
+                        }
+                        visible = ui.clip_rect().contains(end.center());
+                    });
+                });
+            });
+            assert!(visible, "last message missing at height {height}");
+        }
+    }
 
     #[test]
     fn quote_navigation_invalidates_when_thread_changes_or_highlight_expires() {
