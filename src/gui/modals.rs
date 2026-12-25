@@ -1576,8 +1576,7 @@ impl ZaloGuiApp {
             .frame(
                 egui::Frame::none()
                     .fill(pal.bg_chat_canvas)
-                    .stroke(Stroke::new(1.2_f32, pal.border))
-                    .rounding(Rounding::same(12.0))
+                    .rounding(Rounding::same(PANEL_RADIUS))
                     .shadow(egui::epaint::Shadow {
                         offset: Vec2::new(0.0, 14.0),
                         blur: 40.0,
@@ -1606,6 +1605,7 @@ impl ZaloGuiApp {
                     // Left Tabs Navigation Sidebar
                     egui::Frame::none()
                         .fill(pal.bg_sidebar)
+                        .rounding(Rounding { nw: PANEL_RADIUS, sw: PANEL_RADIUS, ..Rounding::ZERO })
                         .inner_margin(Margin::symmetric(10.0, 16.0))
                         .show(ui, |ui| {
                             ui.set_width(sidebar_w);
@@ -1733,7 +1733,6 @@ impl ZaloGuiApp {
                     // Right Content Panel
                     let content_w = (win_w - sidebar_w - 20.0 - content_pad_x * 2.0).max(160.0);
                     egui::Frame::none()
-                        .fill(pal.bg_chat_canvas)
                         .inner_margin(Margin::symmetric(content_pad_x, 16.0))
                         .show(ui, |ui| {
                             // The sidebar row above zeroes horizontal spacing; restore it so
@@ -9979,24 +9978,11 @@ impl ZaloGuiApp {
             .resizable(false)
             .exact_width(300.0)
             .show_separator_line(false)
-            .frame(if cfg!(target_os = "macos") {
+            .frame(
                 egui::Frame::none()
                     .fill(pal.glass_sidebar())
-                    .rounding(Rounding::same(14.0))
-                    .outer_margin(Margin {
-                        left: 2.0,
-                        right: 6.0,
-                        top: 8.0,
-                        bottom: 8.0,
-                    })
-                    .stroke(Stroke::new(1.0_f32, pal.glass_border()))
-                    .inner_margin(Margin::symmetric(12.0, 14.0))
-            } else {
-                egui::Frame::none()
-                    .fill(pal.glass_sidebar())
-                    .stroke(Stroke::new(1.0_f32, pal.border))
-                    .inner_margin(Margin::symmetric(12.0, 14.0))
-            })
+                    .inner_margin(Margin::same(12.0)),
+            )
             .show(ctx, |ui| {
                 // Search bar + Add friend / Create group buttons (matching Chat Sidebar header)
                 ui.horizontal(|ui| {
@@ -10005,20 +9991,8 @@ impl ZaloGuiApp {
                     let (sbox_rect, _) =
                         ui.allocate_exact_size(Vec2::new(sbox_w, 32.0), Sense::hover());
                     let has_q = !self.contacts_search_query.is_empty();
-                    ui.painter()
-                        .rect_filled(sbox_rect, Rounding::same(8.0), pal.glass_input());
-                    ui.painter().rect_stroke(
-                        sbox_rect,
-                        Rounding::same(8.0),
-                        Stroke::new(
-                            1.0_f32,
-                            if has_q {
-                                pal.primary.linear_multiply(0.65)
-                            } else {
-                                pal.glass_control_border()
-                            },
-                        ),
-                    );
+                    let rounding = Rounding::same(16.0);
+                    ui.painter().rect_filled(sbox_rect, rounding, pal.glass_input());
                     draw_icon_search(
                         ui.painter(),
                         Pos2::new(sbox_rect.left() + 15.0, sbox_rect.center().y),
@@ -10041,7 +10015,7 @@ impl ZaloGuiApp {
                             .layout(Layout::left_to_right(Align::Center)),
                     );
                     edit_ui.set_clip_rect(edit_rect.intersect(ui.clip_rect()));
-                    edit_ui.add(
+                    let search = edit_ui.add(
                         egui::TextEdit::singleline(&mut self.contacts_search_query)
                             .id(Id::new("contacts_sidebar_search"))
                             .frame(false)
@@ -10049,6 +10023,14 @@ impl ZaloGuiApp {
                             .hint_text("Tìm kiếm")
                             .desired_width(edit_rect.width()),
                     );
+
+                    if search.has_focus() || has_q {
+                        ui.painter().rect_stroke(
+                            sbox_rect,
+                            rounding,
+                            Stroke::new(1.0_f32, pal.primary.linear_multiply(0.8)),
+                        );
+                    }
 
                     let (add_r, add_resp) =
                         ui.allocate_exact_size(Vec2::new(31.0, 32.0), Sense::click());
@@ -10187,11 +10169,7 @@ impl ZaloGuiApp {
 
         // 2. Main Central Directory Panel
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(if cfg!(target_os = "macos") {
-                Color32::TRANSPARENT
-            } else {
-                pal.glass_canvas()
-            }))
+            .frame(egui::Frame::none().fill(pal.glass_sidebar()))
             .show(ctx, |ui| {
                 let (header_icon, header_title) = match self.contacts_sub_tab {
                     ContactsSubTab::Friends => (lucide::USER, "Danh sách bạn bè"),
@@ -10203,32 +10181,15 @@ impl ZaloGuiApp {
                 };
 
                 // Full-width Top Header Bar (stretches 100% across CentralPanel)
-                let (hdr_outer, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), if cfg!(target_os = "macos") { 64.0 } else { 56.0 }), Sense::hover());
-                let hdr_rect = if cfg!(target_os = "macos") {
-                    Rect::from_min_max(
-                        Pos2::new(hdr_outer.left() + 4.0, hdr_outer.top() + 8.0),
-                        Pos2::new(hdr_outer.right() - 10.0, hdr_outer.bottom() - 4.0),
-                    )
-                } else {
-                    hdr_outer
-                };
-                if cfg!(target_os = "macos") {
-                    ui.painter()
-                        .rect_filled(hdr_rect, Rounding::same(18.0), pal.glass_bar());
-                    ui.painter().rect_stroke(
-                        hdr_rect,
-                        Rounding::same(18.0),
-                        Stroke::new(1.0_f32, pal.glass_border()),
-                    );
-                } else {
-                    ui.painter()
-                        .rect_filled(hdr_rect, Rounding::ZERO, pal.glass_sidebar());
-                    ui.painter().line_segment(
-                        [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
-                        Stroke::new(1.0_f32, pal.glass_border()),
-                    );
-                }
+                let (hdr_rect, _) = ui.allocate_exact_size(
+                    Vec2::new(ui.available_width(), 60.0),
+                    Sense::hover(),
+                );
+                ui.painter().rect_filled(hdr_rect, Rounding::ZERO, pal.glass_bar());
+                ui.painter().line_segment(
+                    [hdr_rect.left_bottom(), hdr_rect.right_bottom()],
+                    Stroke::new(1.0_f32, pal.glass_border()),
+                );
                 draw_lucide_icon(
                     ui.painter(),
                     Pos2::new(hdr_rect.left() + 30.0, hdr_rect.center().y),
@@ -10297,175 +10258,172 @@ impl ZaloGuiApp {
                                         );
                                         ui.add_space(10.0);
 
-                                        egui::Frame::none()
-                                            .fill(pal.bg_sidebar)
-                                            .stroke(Stroke::new(1.0_f32, pal.border))
-                                            .rounding(Rounding::same(10.0))
-                                            .inner_margin(Margin::symmetric(20.0, 16.0))
-                                            .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                // Filter Toolbar Row (`🔍 Tìm bạn...` | `Tên (A-Z) ▾` | `Tất cả ▾`)
-                                                ui.horizontal(|ui| {
-                                                    ui.spacing_mut().item_spacing.x = 10.0;
-                                                    let fb_w = 270.0_f32;
-                                                    let (fb_rect, _) = ui.allocate_exact_size(
-                                                        Vec2::new(fb_w, 34.0),
-                                                        Sense::hover(),
-                                                    );
-                                                    ui.painter().rect_filled(
-                                                        fb_rect,
-                                                        Rounding::same(8.0),
-                                                        pal.bg_input,
-                                                    );
+                                        ui.vertical(|ui| {
+                                            // Filter Toolbar Row (`🔍 Tìm bạn...` | `Tên (A-Z) ▾` | `Tất cả ▾`)
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 10.0;
+                                                let button_w = 126.0;
+                                                let fb_w = (ui.available_width() - 2.0 * (button_w + 10.0)).max(120.0);
+                                                let (fb_rect, _) = ui.allocate_exact_size(
+                                                    Vec2::new(fb_w, 34.0),
+                                                    Sense::hover(),
+                                                );
+                                                ui.painter().rect_filled(
+                                                    fb_rect,
+                                                    Rounding::same(17.0),
+                                                    pal.glass_input(),
+                                                );
+                                                draw_icon_search(
+                                                    ui.painter(),
+                                                    Pos2::new(
+                                                        fb_rect.left() + 15.0,
+                                                        fb_rect.center().y,
+                                                    ),
+                                                    13.5,
+                                                    pal.text_muted,
+                                                );
+                                                let fb_min_x = fb_rect.left() + 29.0;
+                                                let fb_max_x = (fb_rect.right() - 8.0).max(fb_min_x + 24.0);
+                                                let fb_edit = Rect::from_min_max(
+                                                    Pos2::new(
+                                                        fb_min_x,
+                                                        fb_rect.top() + 5.0,
+                                                    ),
+                                                    Pos2::new(
+                                                        fb_max_x,
+                                                        fb_rect.bottom() - 5.0,
+                                                    ),
+                                                );
+                                                let mut fb_ui = ui.new_child(
+                                                    egui::UiBuilder::new()
+                                                        .max_rect(fb_edit)
+                                                        .layout(Layout::left_to_right(Align::Center)),
+                                                );
+                                                fb_ui.set_clip_rect(fb_edit.intersect(ui.clip_rect()));
+                                                let search = fb_ui.add(
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.contacts_search_query,
+                                                    )
+                                                    .id(Id::new("contacts_main_filter_input"))
+                                                    .frame(false)
+                                                    .clip_text(true)
+                                                    .hint_text(if want_group {
+                                                        "Tìm nhóm..."
+                                                    } else {
+                                                        "Tìm bạn..."
+                                                    })
+                                                    .desired_width(fb_edit.width()),
+                                                );
+
+                                                if search.has_focus() || !self.contacts_search_query.is_empty() {
                                                     ui.painter().rect_stroke(
                                                         fb_rect,
-                                                        Rounding::same(8.0),
-                                                        Stroke::new(1.0_f32, pal.border),
+                                                        Rounding::same(17.0),
+                                                        Stroke::new(1.0_f32, pal.primary.linear_multiply(0.8)),
                                                     );
-                                                    draw_icon_search(
-                                                        ui.painter(),
-                                                        Pos2::new(
-                                                            fb_rect.left() + 15.0,
-                                                            fb_rect.center().y,
-                                                        ),
-                                                        13.5,
-                                                        pal.text_muted,
-                                                    );
-                                                    let fb_min_x = fb_rect.left() + 29.0;
-                                                    let fb_max_x = (fb_rect.right() - 8.0).max(fb_min_x + 24.0);
-                                                    let fb_edit = Rect::from_min_max(
-                                                        Pos2::new(
-                                                            fb_min_x,
-                                                            fb_rect.top() + 5.0,
-                                                        ),
-                                                        Pos2::new(
-                                                            fb_max_x,
-                                                            fb_rect.bottom() - 5.0,
-                                                        ),
-                                                    );
-                                                    let mut fb_ui = ui.new_child(
-                                                        egui::UiBuilder::new()
-                                                            .max_rect(fb_edit)
-                                                            .layout(Layout::left_to_right(Align::Center)),
-                                                    );
-                                                    fb_ui.set_clip_rect(fb_edit.intersect(ui.clip_rect()));
-                                                    fb_ui.add(
-                                                        egui::TextEdit::singleline(
-                                                            &mut self.contacts_search_query,
-                                                        )
-                                                        .id(Id::new("contacts_main_filter_input"))
-                                                        .frame(false)
-                                                        .clip_text(true)
-                                                        .hint_text(if want_group {
-                                                            "Tìm nhóm..."
-                                                        } else {
-                                                            "Tìm bạn..."
-                                                        })
-                                                        .desired_width(fb_edit.width()),
-                                                    );
-
-                                                    for pill_txt in [
-                                                        format!(
-                                                            "Tên (A-Z)  {}",
-                                                            lucide::CHEVRON_DOWN
-                                                        ),
-                                                        format!(
-                                                            "{}  Tất cả  {}",
-                                                            lucide::SLIDERS,
-                                                            lucide::CHEVRON_DOWN
-                                                        ),
-                                                    ] {
-                                                        let btn = egui::Button::new(
-                                                            RichText::new(pill_txt)
-                                                                .size(12.2)
-                                                                .color(pal.text_primary),
-                                                        )
-                                                        .fill(pal.bg_input)
-                                                        .stroke(Stroke::new(1.0_f32, pal.border))
-                                                        .rounding(Rounding::same(8.0))
-                                                        .min_size(Vec2::new(126.0, 34.0));
-                                                        let _ = ui.add(btn);
-                                                    }
-                                                });
-
-                                                ui.add_space(10.0);
-
-                                                let mut current_letter = String::new();
-                                                for (tid, tname, tava, is_grp) in items {
-                                                    let first_ch = tname
-                                                        .trim()
-                                                        .chars()
-                                                        .next()
-                                                        .unwrap_or('#')
-                                                        .to_uppercase()
-                                                        .to_string();
-                                                    if !want_group && first_ch != current_letter {
-                                                        current_letter = first_ch.clone();
-                                                        ui.add_space(10.0);
-                                                        ui.label(
-                                                            RichText::new(&current_letter)
-                                                                .size(13.2)
-                                                                .color(pal.text_secondary)
-                                                                .strong(),
-                                                        );
-                                                        ui.add_space(4.0);
-                                                    }
-
-                                                    let row_w = ui.available_width();
-                                                    let (r, resp) = ui.allocate_exact_size(
-                                                        Vec2::new(row_w, 60.0),
-                                                        Sense::click(),
-                                                    );
-                                                    if resp.hovered() {
-                                                        ui.painter().rect_filled(
-                                                            r,
-                                                            Rounding::same(8.0),
-                                                            pal.bg_hover,
-                                                        );
-                                                    }
-                                                    paint_user_avatar(
-                                                        ui.painter(),
-                                                        Pos2::new(r.left() + 26.0, r.center().y),
-                                                        21.0,
-                                                        &tname,
-                                                        is_grp,
-                                                        tava.as_deref(),
-                                                        &self.sticker_textures,
-                                                        &mut self.loading_stickers,
-                                                    );
-                                                    ui.painter().text(
-                                                        Pos2::new(r.left() + 60.0, r.center().y),
-                                                        egui::Align2::LEFT_CENTER,
-                                                        &tname,
-                                                        FontId::proportional(14.2),
-                                                        pal.text_primary,
-                                                    );
-                                                    ui.painter().text(
-                                                        Pos2::new(r.right() - 16.0, r.center().y),
-                                                        egui::Align2::RIGHT_CENTER,
-                                                        "•••",
-                                                        FontId::proportional(13.0),
-                                                        pal.text_muted,
-                                                    );
-                                                    ui.painter().line_segment(
-                                                        [
-                                                            Pos2::new(r.left() + 60.0, r.bottom()),
-                                                            Pos2::new(r.right() - 8.0, r.bottom()),
-                                                        ],
-                                                        Stroke::new(
-                                                            1.0_f32,
-                                                            pal.border.linear_multiply(0.45),
-                                                        ),
-                                                    );
-                                                    if resp
-                                                        .on_hover_cursor(CursorIcon::PointingHand)
-                                                        .on_hover_text("Bấm để mở cuộc trò chuyện")
-                                                        .clicked()
-                                                    {
-                                                        open_thread_id = Some((tid, is_grp));
-                                                    }
+                                                }
+                                                for pill_txt in [
+                                                    format!(
+                                                        "Tên (A-Z)  {}",
+                                                        lucide::CHEVRON_DOWN
+                                                    ),
+                                                    format!(
+                                                        "{}  Tất cả  {}",
+                                                        lucide::SLIDERS,
+                                                        lucide::CHEVRON_DOWN
+                                                    ),
+                                                ] {
+                                                    let btn = egui::Button::new(
+                                                        RichText::new(pill_txt)
+                                                            .size(12.2)
+                                                            .color(pal.text_primary),
+                                                    )
+                                                    .fill(pal.bg_input)
+                                                    .stroke(Stroke::new(1.0_f32, pal.border))
+                                                    .rounding(Rounding::same(8.0))
+                                                    .min_size(Vec2::new(button_w, 34.0));
+                                                    let _ = ui.add(btn);
                                                 }
                                             });
+
+                                            ui.add_space(10.0);
+
+                                            let mut current_letter = String::new();
+                                            for (tid, tname, tava, is_grp) in items {
+                                                let first_ch = tname
+                                                    .trim()
+                                                    .chars()
+                                                    .next()
+                                                    .unwrap_or('#')
+                                                    .to_uppercase()
+                                                    .to_string();
+                                                if !want_group && first_ch != current_letter {
+                                                    current_letter = first_ch.clone();
+                                                    ui.add_space(10.0);
+                                                    ui.label(
+                                                        RichText::new(&current_letter)
+                                                            .size(13.2)
+                                                            .color(pal.text_secondary)
+                                                            .strong(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                }
+
+                                                let row_w = ui.available_width();
+                                                let (r, resp) = ui.allocate_exact_size(
+                                                    Vec2::new(row_w, 60.0),
+                                                    Sense::click(),
+                                                );
+                                                if resp.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        r,
+                                                        Rounding::same(8.0),
+                                                        pal.bg_hover,
+                                                    );
+                                                }
+                                                paint_user_avatar(
+                                                    ui.painter(),
+                                                    Pos2::new(r.left() + 26.0, r.center().y),
+                                                    21.0,
+                                                    &tname,
+                                                    is_grp,
+                                                    tava.as_deref(),
+                                                    &self.sticker_textures,
+                                                    &mut self.loading_stickers,
+                                                );
+                                                ui.painter().text(
+                                                    Pos2::new(r.left() + 60.0, r.center().y),
+                                                    egui::Align2::LEFT_CENTER,
+                                                    &tname,
+                                                    FontId::proportional(14.2),
+                                                    pal.text_primary,
+                                                );
+                                                ui.painter().text(
+                                                    Pos2::new(r.right() - 16.0, r.center().y),
+                                                    egui::Align2::RIGHT_CENTER,
+                                                    "•••",
+                                                    FontId::proportional(13.0),
+                                                    pal.text_muted,
+                                                );
+                                                ui.painter().line_segment(
+                                                    [
+                                                        Pos2::new(r.left() + 60.0, r.bottom()),
+                                                        Pos2::new(r.right() - 8.0, r.bottom()),
+                                                    ],
+                                                    Stroke::new(
+                                                        1.0_f32,
+                                                        pal.border.linear_multiply(0.45),
+                                                    ),
+                                                );
+                                                if resp
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .on_hover_text("Bấm để mở cuộc trò chuyện")
+                                                    .clicked()
+                                                {
+                                                    open_thread_id = Some((tid, is_grp));
+                                                }
+                                            }
+                                        });
                                     }
                                     ContactsSubTab::FriendRequests
                                     | ContactsSubTab::GroupInvites => {

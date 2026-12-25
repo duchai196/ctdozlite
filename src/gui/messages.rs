@@ -4882,13 +4882,7 @@ pub(super) fn render_chat_bubble(
                         Color32::from_rgb(34, 197, 94).linear_multiply(0.55)
                     };
                     Stroke::new(1.2_f32, border_col)
-                } else if cfg!(target_os = "macos") {
-                    if pal.is_dark {
-                        Stroke::NONE
-                    } else {
-                        Stroke::new(1.0_f32, pal.glass_border())
-                    }
-                } else if !pal.is_dark {
+                } else if !cfg!(target_os = "macos") && !pal.is_dark {
                     Stroke::new(1.0_f32, Color32::from_rgb(199, 224, 255))
                 } else {
                     Stroke::NONE
@@ -5124,7 +5118,7 @@ pub(super) fn render_chat_bubble(
                 };
                 Stroke::new(1.2_f32, border_col)
             } else if cfg!(target_os = "macos") {
-                Stroke::new(if pal.is_dark { 0.8_f32 } else { 1.0_f32 }, pal.glass_border())
+                Stroke::NONE
             } else {
                 Stroke::new(1.0_f32, pal.bubble_in_border)
             };

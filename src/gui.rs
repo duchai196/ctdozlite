@@ -38,6 +38,8 @@ mod tray;
 pub(crate) mod worker;
 pub(crate) mod workspace;
 
+const PANEL_RADIUS: f32 = 14.0;
+
 use messages::*;
 use poll_card::*;
 use stickers::*;

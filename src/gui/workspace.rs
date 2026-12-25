@@ -3156,12 +3156,21 @@ impl ZaloGuiApp {
 
                 let mut close_drawer_requested = false;
                 let mut render_drawer_inner = |ui: &mut egui::Ui, close_req: &mut bool| {
+                        // Keep wide rows from expanding the panel beyond its rounded frame.
                         let drawer_rect = ui.max_rect();
+                        ui.allocate_rect(drawer_rect, Sense::hover());
+                        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(drawer_rect));
+                        let ui = &mut content;
                         ui.set_clip_rect(drawer_rect);
-                        ui.set_max_width(drawer_w);
-                        // 0. Top Header ("Thông tin nhóm" / "Thông tin hội thoại") matching native Zalo
+                        let drawer_w = drawer_rect.width();
+                        let radius = if is_compact_w {
+                            PANEL_RADIUS
+                        } else {
+                            0.0
+                        };
                         egui::Frame::none()
                             .fill(pal.bg_sidebar)
+                            .rounding(Rounding { nw: radius, ne: radius, ..Rounding::ZERO })
                             .inner_margin(Margin::symmetric(16.0, 13.0))
                             .show(ui, |ui| {
                                 ui.set_width(drawer_w - 32.0);
@@ -3202,18 +3211,11 @@ impl ZaloGuiApp {
                                     }
                                 });
                             });
-                    let (sep_r, _) = ui
-                        .allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(sep_r.left(), sep_r.center().y),
-                        Pos2::new(sep_r.right(), sep_r.center().y),
-                    ],
-                    Stroke::new(1.0_f32, pal.glass_border()),
-                );
+                        let (sep, _) = ui.allocate_exact_size(Vec2::new(drawer_w, 1.0), Sense::hover());
+                        ui.painter().rect_filled(sep, Rounding::ZERO, pal.glass_border());
 
-                        // Toàn bộ drawer cuộn dọc
                         egui::ScrollArea::vertical()
+                            .max_height((ui.available_height() - radius).max(0.0))
                             .id_salt("info_drawer_scroll")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -3592,8 +3594,8 @@ impl ZaloGuiApp {
 
                                     ui.add_space(6.0);
                                     // Compact utility pills (Đồng bộ · Tin đánh dấu · Đã lưu)
-                                    let pill_gap = 6.0_f32;
-                                    let pill_pad = 14.0_f32;
+                                    let pill_gap = 4.0_f32;
+                                    let pill_pad = 8.0_f32;
                                     let pill_w =
                                         ((drawer_w - pill_pad * 2.0 - pill_gap * 2.0) / 3.0).max(66.0);
                                     egui::Frame::none()
@@ -3601,6 +3603,7 @@ impl ZaloGuiApp {
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.spacing_mut().item_spacing.x = pill_gap;
+                                                ui.spacing_mut().button_padding.x = 2.0;
                                                 if ui
                                                     .add(
                                                         egui::Button::new(
@@ -5644,7 +5647,7 @@ impl ZaloGuiApp {
                         .show(ctx, |ui| {
                             egui::Frame::none()
                                 .fill(pal.glass_elevated())
-                                .stroke(Stroke::new(1.0_f32, pal.glass_specular()))
+                                .rounding(Rounding::same(PANEL_RADIUS))
                                 .shadow(egui::epaint::Shadow {
                                     offset: Vec2::new(-4.0, 2.0),
                                     blur: 14.0,
@@ -5663,22 +5666,7 @@ impl ZaloGuiApp {
                         .resizable(false)
                         .exact_width(drawer_w)
                         .show_separator_line(false)
-                        .frame(if cfg!(target_os = "macos") {
-                            egui::Frame::none()
-                                .fill(pal.glass_sidebar())
-                                .rounding(Rounding::same(14.0))
-                                .outer_margin(Margin {
-                                    left: 6.0,
-                                    right: 8.0,
-                                    top: 8.0,
-                                    bottom: 8.0,
-                                })
-                                .stroke(Stroke::new(1.0_f32, pal.glass_border()))
-                        } else {
-                            egui::Frame::none()
-                                .fill(pal.glass_sidebar())
-                                .stroke(Stroke::new(1.0_f32, pal.glass_border()))
-                        })
+                        .frame(egui::Frame::none().fill(pal.glass_sidebar()))
                         .show(ctx, |ui| {
                             render_drawer_inner(ui, &mut close_drawer_requested);
                         });
